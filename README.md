@@ -3,8 +3,11 @@
 Roblox automation scripts, one per game, served by a loader. Paste this and nothing else:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/odessan/Zegion/main/loader.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/odessan/Zegion/main/loader.lua?t=" .. tick()))()
 ```
+
+The `?t=` makes each paste a fresh fetch, so a game added minutes ago works at once instead of
+reading "not supported" from GitHub's 5-minute cache or the executor's own.
 
 The loader reads `game.PlaceId`, fetches that game's script and runs it. In a game with
 no script it says so and stops.

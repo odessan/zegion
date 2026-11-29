@@ -1,6 +1,9 @@
 --[[ Zegion -- one paste for every game in this repo
 
-     loadstring(game:HttpGet("https://raw.githubusercontent.com/odessan/Zegion/main/loader.lua"))()
+     loadstring(game:HttpGet("https://raw.githubusercontent.com/odessan/Zegion/main/loader.lua?t=" .. tick()))()
+
+     The ?t= makes every paste a fresh fetch: without it a game added minutes ago can still
+     say "not supported" (GitHub's 5 min cache, or the executor's own HttpGet cache).
 
      Paste this and nothing else. It looks up game.PlaceId, fetches that game's script
      and runs it. In a game with no script it says so and stops.
