@@ -14,7 +14,7 @@
      SPLIT  : throwing needs the start line and training needs the pad, so with both on they alternate:
               TRAIN_SECONDS on the pad, then THROWS_PER_ROUND throws. With one on, it runs non-stop.
      GIFTS  : GiftGet, then GiftClaim for every "ready" playtime / quest / streak / bonus gift.
-     EQUIP  : the game's EQUIP BEST (Animals placeBest) every 10s. A wake that beats the pen is placed by the
+     EQUIP  : the game's EQUIP BEST (Animals placeBest) the moment it is switched on, then every 10s. A wake that beats the pen is placed by the
               server already; this catches animals from before the script and new slots.
      SELL   : once the bag holds SELL_AT animals: Animals placeBest, then sellAll (the game's own SELL ALL:
               it keeps placed, carried and locked animals). Works from anywhere, no sell pad.
@@ -467,10 +467,16 @@ end, claimGifts, "gifts")
 every(SELL_EVERY, function()
 	return sellOn
 end, sellBag, "sell")
-every(EQUIP_EVERY, function()
-	return equipOn
+local equipAt = 0 -- the toggle's switch-on sets 0, so the first press lands at once
+every(0.25, function()
+	return equipOn and os.clock() >= equipAt
 end, function()
+	local onSwitch = equipAt == 0
+	equipAt = os.clock() + EQUIP_EVERY
 	call(R.Animals, "placeBest")
+	if onSwitch then
+		log("equip best: pressed on switch-on, next every", EQUIP_EVERY, "s")
+	end
 end, "equip")
 every(BUY_EVERY, function()
 	return trainerBuyOn or instrumentBuyOn
@@ -553,10 +559,13 @@ Extra:AddToggle("Gifts", {
 })
 Extra:AddToggle("EquipBest", {
 	Text = "Auto Equip Best",
-	Tooltip = "Presses the game's EQUIP BEST every 10s: the best animals you own go into the pen",
+	Tooltip = "Presses the game's EQUIP BEST as soon as it is switched on, then every 10s: the best animals you own go into the pen",
 	Default = false,
 	Callback = function(state)
 		equipOn = state
+		if state then
+			equipAt = 0
+		end
 	end,
 })
 Extra:AddToggle("Sell", {
