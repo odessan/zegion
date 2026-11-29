@@ -10,6 +10,8 @@ Per file, only what the edit introduces fails (the old games already ship some o
   ImplicitReturn / SyntaxError from luau-analyze   a function that falls off the end of a value-returning path
                                                    crashes at runtime (tostring(f()) of zero values throws)
   non-ASCII bytes outside a comment                Opiumware mangles UTF-8 in a paste; write \\ddd escapes
+  a local used above its declaration               luau-analyze calls it an Unknown global (filtered as executor
+                                                   noise), but it is nil at runtime: the calling thread dies
 "New" is measured against the origin/main copy of the file; a script origin/main doesn't have yet is all new.
 Executor globals and Roblox types luau-analyze doesn't know (Unknown global / Unknown type) are filtered out.
 Whole repo (always): every loader.lua row's file exists, no PlaceId twice, every PlaceId has a README row.
@@ -36,6 +38,20 @@ def diagnostics(path):
 		warnings.append("luau-analyze not installed: skipped the lint")
 		return []
 	return [l.replace("./", "", 1) for l in (r.stdout + r.stderr).splitlines() if l.strip() and not NOISE.search(l)]
+
+
+def forward_refs(path):
+	"""names luau-analyze calls Unknown global that the same file declares as a local: used above their
+	declaration, so they are nil at runtime (a worker thread dies on the call, silently)"""
+	try:
+		r = subprocess.run(["luau-analyze", path], capture_output=True, text=True)
+	except FileNotFoundError:
+		return set()
+	text = open(path, encoding="utf-8", errors="replace").read()
+	declared = set(re.findall(r"^\s*local\s+function\s+([A-Za-z_]\w*)", text, re.M))
+	declared |= set(re.findall(r"^\s*local\s+([A-Za-z_]\w*)\s*=", text, re.M))
+	unknown = set(re.findall(r"Unknown global '([A-Za-z_]\w*)'", r.stdout + r.stderr))
+	return unknown & declared
 
 
 def shape(diag):
@@ -66,6 +82,15 @@ def lint(path):
 			warnings.append(diag + "  (already in origin/main)")
 		else:
 			errors.append(diag)
+	old_refs = set()
+	if old:
+		with tempfile.TemporaryDirectory() as d:
+			p = os.path.join(d, "old.lua")
+			open(p, "w", encoding="utf-8").write(old)
+			old_refs = forward_refs(p)
+	for name in sorted(forward_refs(path)):
+		msg = f"{rel}: '{name}' is used above its local declaration (nil there: move the local up)"
+		(warnings if name in old_refs else errors).append(msg + ("  (already in origin/main)" if name in old_refs else ""))
 	known = collections.Counter(ascii_lines(old))
 	for n, line in enumerate(open(path, encoding="utf-8", errors="replace"), 1):
 		stripped = line.strip()
