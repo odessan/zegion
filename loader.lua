@@ -125,6 +125,7 @@ local GAMES = {
 	["106516810880035"] = "wish_for_anime.lua", -- Wish for Anime
 	["75854363819554"] = "throw_brain_for_zombies.lua", -- Throw Brain for Zombies
 	["122281262593872"] = "wake_up_the_animal.lua", -- Wake up the Animal
+	["108126178486037"] = "root_for_animals.lua", -- Root for Animals
 
 	-- dump / dump_v2 aren't here, and aren't in the repo at all: they're local tools you
 	-- paste in when you want them, not things that should fire the moment you join.

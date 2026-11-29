@@ -117,6 +117,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Lift Rock for Treasure              | `102555956950143` | `lift_rock_for_treasure.lua`           |
 | Tap Buttons                         | `77404766588393`  | `tap_buttons.lua`                      |
 | Tap Simulator                       | `72858262610964`  | `tap_simulator.lua`                    |
+| Root for Animals                    | `108126178486037` | `root_for_animals.lua`                 |
 | Throw a Seed                        | `129081220403721` | `throw_a_seed.lua`                     |
 | Throw Brain for Zombies             | `75854363819554`  | `throw_brain_for_zombies.lua`          |
 | Wake up the Animal                  | `122281262593872` | `wake_up_the_animal.lua`               |
