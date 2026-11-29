@@ -11,6 +11,13 @@
      SECRET   : when the server grants a Secret Cast (SecretCastReady), SecretCastRoll() first: the server
                 rolls rarity / size / mutation (the slots are only the reveal) and the next Throw lands it
                 (2026-11-29: roll {3, 5, 5, "Mythic"} -> Gigantic Rainbow Mythic Lionfish, Secret = true).
+                A free grant is always rolled. "Use Secret Casts" also spends your 777 baits
+                (SecretCastBaits): ArmSecret(true) -> SecretCastReady, the bait goes on the throw
+                (3 -> 2; {4, 3, 2, "Secret"} -> Huge Emerald Secret, 1 in 5128).
+     LUCKY    : "Use Lucky Casts" spends your rainbow carrots (LuckBoostThrows): ArmLuck(true), then
+                Throw(20, true); the reply says Boosted, and the server disarms after one throw
+                (2026-11-29: 1 in 2857 Large Ruby, control throw 1 in 1). Both toggles off = kept, and an
+                arm the script made is given back (ArmLuck / ArmSecret false) when they switch off.
      TRAIN    : glides to your base's pull-up bar. Standing there is the whole protocol (the server starts
                 Training by itself), plus TrainTap for the x2 rep the server allows about every 2s.
                 Measured 2026-11-29 at bar 3: 18 Power/s. Training anchors you to the bar, so with CAST on
@@ -19,10 +26,11 @@
                 zone-2 species was caught, so the 5-species unlock is not enforced.
      SELL     : EquipBest fills the aquarium with your best fish, then SellAll sells the rest of the bag
                 (limit 200). Both work from anywhere. Displayed fish are never sold.
-     BUY      : the cheapest affordable of: next bar level (ShopUpgradeBar, more Power per rep), the best
-                rod you can afford (Rod N, tiers can be skipped, x Power), the best food (BuyFood, tiers can
-                be skipped; food decides which fish rank a zone can give you), +1 aquarium slot
-                (UpgradeBase, the aquarium's NextCost). All from anywhere.
+     BUY      : four toggles, one buy per pass, the cheapest affordable among those on: next bar level
+                (ShopUpgradeBar, more Power per rep), the best rod you can afford (Rod N, tiers can be
+                skipped, x Power), the best food (BuyFood, tiers can be skipped; food decides which fish
+                rank a zone can give you), +1 aquarium slot (UpgradeBase, the aquarium's NextCost).
+                All from anywhere.
      INDEX    : ClaimIndexAll every minute, and the one-time free fish.
 
      Movement (measured 2026-11-29): hops kept to 40 studs (80 reverted), glide held to 3000 studs/s, so
@@ -37,8 +45,9 @@
        CatchFish before ~1.0s         "time 0", and the fish is gone ("no pending" after)
        Throw while training           "far": training holds you at the bar, a glide is pulled back
        TrainTap spam                  one x2 per ~2s however fast it is sent (12 vs 10 XP/s)
-     Not wired: lucky casts (LuckBoostThrows, Robux), eggs (Robux / events), AutoCatch (gamepass),
-       secret cast baits (bought), group reward (needs group 826958107 joined), codes (none in the
+       SecretCastRoll called again    same roll every time (3 calls, one armed cast): no free re-roll
+     Not wired: buying carrots / 777s and the slot re-roll upgrades (Robux), eggs (Robux / events),
+       AutoCatch (gamepass), group reward (needs group 826958107 joined), codes (none in the
        client), Admin / FishSide / EventAdmin remotes (server checks IsAdmin), treadmill and barn shop cards
        (a reskinned kit's leftovers, no live state), hotbar / hold / gift.
 
@@ -61,6 +70,7 @@ local TRAIN_FOR = 45 -- default seconds of training per cycle when Cast is on to
 local TAP_EVERY = 0.5 -- TrainTap while training; the server pays one x2 per ~2s
 local TRAIN_START = 4 -- seconds at the bar without Training = true before gliding there again
 local STOP_WAIT = 2 -- after StopTrain, how long to wait for the anchor to let go
+local ARM_WAIT = 1.5 -- after ArmLuck / ArmSecret, how long to wait for the server's attribute
 local MANAGE_EVERY = 5 -- casts between Equip Best + Sell All
 local BAG_HIGH = 150 -- manage at once when the bag reaches this (limit 200)
 local SPEND_EVERY = 2 -- seconds between buy passes (one buy per pass)
@@ -115,7 +125,7 @@ if not Remotes or not okC or type(Cfg) ~= "table" then
 	return
 end
 local R = {}
-for _, n in ipairs({ "Throw", "CatchFish", "Action", "TrainFx", "ShopUpgradeBar", "UpgradeBase", "ClaimIndexAll", "FreeItemRF", "SecretCastRoll" }) do
+for _, n in ipairs({ "Throw", "CatchFish", "Action", "TrainFx", "ShopUpgradeBar", "UpgradeBase", "ClaimIndexAll", "FreeItemRF", "SecretCastRoll", "ArmLuck", "ArmSecret" }) do
 	R[n] = Remotes:WaitForChild(n, 15)
 	if not R[n] then
 		warn("[castsea] remote missing (game update?):", n)
@@ -169,6 +179,23 @@ local function attr(k)
 end
 local function num(k)
 	return tonumber(attr(k)) or 0
+end
+local function waitAttr(k, v, secs)
+	local dl = os.clock() + secs
+	while attr(k) ~= v and os.clock() < dl do
+		task.wait(0.05)
+	end
+	return attr(k) == v
+end
+
+-- Off: give back an arm the script made but no throw used (ArmLuck / ArmSecret are server-kept toggles).
+local function disarm()
+	if attr("LuckArmed") == true then
+		pcall(R.ArmLuck.FireServer, R.ArmLuck, false)
+	end
+	if attr("SecretCastArmed") == true then
+		pcall(R.ArmSecret.FireServer, R.ArmSecret, false)
+	end
 end
 
 local stats = { casts = 0, lost = 0, refused = 0, sold = 0, bought = 0, reps = 0, x2 = 0, last = "-", zone = "-" }
@@ -308,6 +335,21 @@ local function castOnce()
 		end
 	end
 	closeMeter() -- only if you walked onto the ledge yourself; LEAVE drops you on the cast spot
+	-- 777 baits: ArmSecret(true) makes the server grant SecretCastReady; the bait goes on the throw
+	if on.secret and attr("SecretCastReady") ~= true and num("SecretCastBaits") > 0 then
+		step("fish", "arm secret")
+		R.ArmSecret:FireServer(true)
+		waitAttr("SecretCastReady", true, ARM_WAIT)
+	end
+	-- rainbow carrots: ArmLuck(true), then Throw(bar, true); the server disarms itself after one throw.
+	-- Never on a secret throw: the roll already fixed that fish, so the carrot would likely be wasted.
+	local secretThrow = attr("SecretCastReady") == true
+	if on.lucky and not secretThrow and num("LuckBoostThrows") > 0 and attr("LuckArmed") ~= true then
+		step("fish", "arm luck")
+		R.ArmLuck:FireServer(true)
+		waitAttr("LuckArmed", true, ARM_WAIT)
+	end
+	local useLucky = on.lucky and not secretThrow and attr("LuckArmed") == true
 	if attr("SecretCastReady") == true then
 		-- the game's slot machine calls this, then throws; the roll is server-side, the slots are a reveal
 		step("fish", "secret roll")
@@ -317,10 +359,11 @@ local function castOnce()
 	end
 	local t0 = os.clock()
 	step("fish", "throw")
-	local res, err = invoke(R.Throw, BAR, false)
+	local res, err = invoke(R.Throw, BAR, useLucky)
 	if type(res) == "table" and res.Secret then
 		first("secret throw reply", res.Fish, res.Zone, res.Size, res.Mutation)
 	end
+	local tag = type(res) == "table" and ((res.Secret and "SECRET " or "") .. (res.Boosted and "LUCKY " or "")) or ""
 	if type(res) ~= "table" then
 		stats.refused += 1
 		local w = tostring(err or res)
@@ -352,7 +395,7 @@ local function castOnce()
 	if type(c) == "table" and c.Uid then
 		stats.casts += 1
 		stats.last = ("%s %s"):format(def and def.Rarity or "?", name)
-		say(("%s%s, zone %s"):format(c.New and "NEW " or "", stats.last, stats.zone))
+		say(("%s%s%s, zone %s"):format(tag, c.New and "NEW " or "", stats.last, stats.zone))
 		sinceManage += 1
 		if on.sell and (sinceManage >= MANAGE_EVERY or num("FishCount") >= BAG_HIGH) then
 			sinceManage = 0
@@ -596,7 +639,8 @@ local function spendPass()
 	local money = num("Cash")
 	local pick
 	for _, c in ipairs(candidates(money)) do
-		if (parked[c.kind] or 0) <= os.clock() and c.price and c.price <= money and (not pick or c.price < pick.price) then
+		local wanted = on["buy_" .. c.kind] and (parked[c.kind] or 0) <= os.clock()
+		if wanted and c.price and c.price <= money and (not pick or c.price < pick.price) then
 			pick = c
 		end
 	end
@@ -642,7 +686,7 @@ task.spawn(function()
 	while running do
 		local now = os.clock()
 		step("light", "tick")
-		if on.buy and now >= nextSpend then
+		if (on.buy_bar or on.buy_rod or on.buy_food or on.buy_slot) and now >= nextSpend then
 			nextSpend = now + SPEND_EVERY
 			local ok, e = pcall(spendPass)
 			if not ok then
@@ -735,11 +779,50 @@ Core:AddToggle("Sell", {
 	Default = false,
 	Callback = flag("sell"),
 })
-Spend:AddToggle("Buy", {
-	Text = "Auto Buy Upgrades",
-	Tooltip = "Cheapest affordable of: next bar level, best rod, best food (both skip tiers), +1 aquarium slot",
+local function useToggle(key)
+	return function(state)
+		on[key] = state == true
+		if not on[key] then
+			task.spawn(disarm) -- a carrot / 777 armed for a throw that will not come
+		end
+	end
+end
+Core:AddToggle("Lucky", {
+	Text = "Use Lucky Casts (rainbow carrot)",
+	Tooltip = "Arms one carrot per throw (100x luck) while you have any. Off keeps them saved",
 	Default = false,
-	Callback = flag("buy"),
+	Callback = useToggle("lucky"),
+})
+Core:AddToggle("Secret", {
+	Text = "Use Secret Casts (777)",
+	Tooltip = "Arms one 777 per throw: the server rolls rarity, size and mutation, the throw lands it. Off keeps them saved",
+	Default = false,
+	Callback = useToggle("secret"),
+})
+-- One buy per pass, the cheapest affordable among the switched-on kinds.
+Spend:AddToggle("BuyBar", {
+	Text = "Auto Upgrade Bar",
+	Tooltip = "Next pull-up bar level the moment cash covers it: more Power per training rep",
+	Default = false,
+	Callback = flag("buy_bar"),
+})
+Spend:AddToggle("BuyRod", {
+	Text = "Auto Buy Rod",
+	Tooltip = "The best rod you can afford (skips tiers, equips it): multiplies your Power",
+	Default = false,
+	Callback = flag("buy_rod"),
+})
+Spend:AddToggle("BuyFood", {
+	Text = "Auto Buy Food (bait)",
+	Tooltip = "The best food you can afford (skips tiers): decides which fish rank each zone can give you",
+	Default = false,
+	Callback = flag("buy_food"),
+})
+Spend:AddToggle("BuySlot", {
+	Text = "Auto Upgrade Aquarium",
+	Tooltip = "+1 aquarium slot (base upgrade) the moment cash covers it, then Equip Best fills it",
+	Default = false,
+	Callback = flag("buy_slot"),
 })
 Spend:AddToggle("Claims", {
 	Text = "Auto Claim Index",
@@ -776,6 +859,8 @@ table.insert(
 			{ "Food", food and tostring(food.Name) or "-" },
 			{ "Slots", tostring(num("EquipSlots")) },
 			{ "Bag", ("%d/%d"):format(num("FishCount"), Cfg.INV_MAX or 200) },
+			{ "Carrots", tostring(num("LuckBoostThrows")) },
+			{ "777", tostring(num("SecretCastBaits")) },
 			{ "Now", note },
 		})
 	end)
@@ -801,8 +886,12 @@ table.insert(
 
 -- close ----------------------------------------------------------------------
 local function stopAll()
+	local armed = on.lucky or on.secret
 	for k in pairs(on) do
 		on[k] = false
+	end
+	if armed then
+		task.spawn(disarm)
 	end
 	running = false
 	task.spawn(stopTraining)
