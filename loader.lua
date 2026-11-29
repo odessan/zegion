@@ -21,9 +21,10 @@
 -- level up, at .../main/loader.lua -- that's the URL you paste.
 local BASE = "https://raw.githubusercontent.com/odessan/Zegion/main/games/"
 
--- raw.githubusercontent caches ~5 min. A pushed edit that "didn't take" is this, not
--- the script -- flip this on while iterating, off when you just want the CDN copy.
-local NOCACHE = false
+-- On: the game script is fetched with ?t=, like the paste line. Off served a stale copy
+-- for 10+ minutes after a push (raw.githubusercontent's 5 min cache, or the executor's
+-- own HttpGet cache keyed by URL): the panel came up without the toggles just pushed.
+local NOCACHE = true
 
 -- PlaceId -> file. Only ids I could actually confirm are in here: a wrong id is worse
 -- than a missing one, because the loader would quietly run the wrong game's script
