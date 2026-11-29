@@ -23,7 +23,19 @@
                 Measured 2026-11-29 at bar 3: 18 Power/s. Training anchors you to the bar, so with CAST on
                 too the two take turns: "Train for" seconds at the bar, "Cast for" seconds on the ledge.
      ZONE     : Power alone picks the zone (FishConfig.ZoneRequirement, x rod Mult). Zone 3 opened before any
-                zone-2 species was caught, so the 5-species unlock is not enforced.
+                zone-2 species was caught, so the 5-species unlock is not enforced. Remotes.ThrowPower(n) is
+                the game's "Lands in" slider: it caps the Power a throw uses (nil = all), so any zone from 1
+                up to your reach can be aimed at (2026-11-29: cap 2.0e9 of 2.0e21 -> zone 13.8). The throw
+                bar barely moves it (22.30 at bar 0, 22.65 at bar 20); a lower owned rod does (Rod N <=
+                RodMax is a free equip) but only down to ~18.8. The client's ZoneFloat reads ~1.07 high.
+     TITAN    : Titan Event (every 40 min for 10, FishRainConfig): titans spawn in workspace TitanZone_<Id>,
+                RainEvtNowCap_<Id> of them, RainEvtNow_<Id> already caught server-wide. A titan is a roll on
+                a normal throw that lands in its zone (OneIn 2500..40000 x TitanRamp, which is 0 for the
+                first 15% of the event). The toggle aims at the highest titan zone you reach with titans
+                left, calibrating the cap from the server's ZoneFloat replies, and puts the cap back after.
+                No 777 is armed on a titan throw (its roll would replace the titan's); a free Secret Cast
+                grant is still taken, and lands at full power whatever the cap.
+                2026-11-29 run: first capped throw 21.77, then 21.50 every throw (target Spineshell, zone 21).
      SELL     : EquipBest fills the aquarium with your best fish, then SellAll sells the rest of the bag
                 (limit 200). Both work from anywhere. Displayed fish are never sold.
      BUY      : four toggles, one buy per pass, the cheapest affordable among those on: next bar level
@@ -125,12 +137,20 @@ if not Remotes or not okC or type(Cfg) ~= "table" then
 	return
 end
 local R = {}
-for _, n in ipairs({ "Throw", "CatchFish", "Action", "TrainFx", "ShopUpgradeBar", "UpgradeBase", "ClaimIndexAll", "FreeItemRF", "SecretCastRoll", "ArmLuck", "ArmSecret" }) do
+for _, n in ipairs({ "Throw", "CatchFish", "Action", "TrainFx", "ShopUpgradeBar", "UpgradeBase", "ClaimIndexAll", "FreeItemRF", "SecretCastRoll", "ArmLuck", "ArmSecret", "ThrowPower" }) do
 	R[n] = Remotes:WaitForChild(n, 15)
 	if not R[n] then
 		warn("[castsea] remote missing (game update?):", n)
 		return
 	end
+end
+
+local okRain, Rain = pcall(function()
+	return require(ReplicatedStorage:WaitForChild("FishRainConfig", 15))
+end)
+if not okRain or type(Rain) ~= "table" then
+	warn("[castsea] FishRainConfig did not load, titans off:", Rain)
+	Rain = nil
 end
 
 local fishById = {}
@@ -198,7 +218,7 @@ local function disarm()
 	end
 end
 
-local stats = { casts = 0, lost = 0, refused = 0, sold = 0, bought = 0, reps = 0, x2 = 0, last = "-", zone = "-" }
+local stats = { casts = 0, lost = 0, refused = 0, sold = 0, bought = 0, reps = 0, x2 = 0, last = "-", zone = "-", titans = 0, titan = "-" }
 
 -- world ----------------------------------------------------------------------
 local function root()
@@ -309,8 +329,118 @@ local function manage()
 	end
 end
 
+-- titan ----------------------------------------------------------------------
+-- Remotes.ThrowPower(n) caps the Power a throw uses (nil = all of it), the game's own "Lands in" slider;
+-- the zone follows the cap. The client's ZoneFloat reads ~1.07 zones high, so the aim is calibrated from
+-- the server's ZoneFloat replies: points {log cap, zone}, interpolated, cleared when the rod changes.
+local pts, ptsRod = {}, nil
+local full = nil -- {ls, zf} of the last uncapped throw; floor(zf) is the farthest zone you reach
+local aimed = false -- we set ThrowPowerSel, so we owe the reset to nil
+
+local function samePts()
+	if ptsRod ~= num("RodMult") then
+		table.clear(pts)
+		ptsRod, full = num("RodMult"), nil
+	end
+end
+
+local function remember(sel, zf)
+	samePts()
+	if sel == nil then
+		full = { ls = math.log(math.max(num("Power"), 2)), zf = zf }
+		return
+	end
+	table.insert(pts, { ls = math.log(sel), zf = zf, sel = sel })
+	if #pts > 40 then
+		table.remove(pts, 1)
+	end
+end
+
+-- The cap that should land in the middle of `zone`: the two known points either side, linear in log cap.
+local function capFor(zone)
+	samePts()
+	local want = zone + 0.5
+	-- a cap that already landed near the middle is reused as is: the replies repeat to 0.01, and
+	-- interpolating between two hits either side of want would be a zero-width bracket
+	local hit = nil
+	for _, p in ipairs(pts) do
+		if math.abs(p.zf - want) < 0.3 and (not hit or math.abs(p.zf - want) < math.abs(hit.zf - want)) then
+			hit = p
+		end
+	end
+	if hit then
+		return hit.sel
+	end
+	local lo, hi = { ls = 0, zf = 1 }, full
+	for _, p in ipairs(pts) do
+		if p.zf <= want and p.zf > lo.zf then
+			lo = p
+		elseif p.zf > want and (not hi or p.zf < hi.zf) then
+			hi = p
+		end
+	end
+	if not hi or hi.zf <= want or hi.zf - lo.zf < 1e-6 then
+		return nil
+	end
+	local ls = lo.ls + (want - lo.zf) * (hi.ls - lo.ls) / (hi.zf - lo.zf)
+	return math.clamp(math.floor(math.exp(ls)), 1, math.max(math.floor(num("Power")), 1))
+end
+
+local function setCap(sel)
+	if sel == nil and not aimed then
+		return -- the user's own slider setting stays put
+	end
+	aimed = sel ~= nil
+	if attr("ThrowPowerSel") ~= sel then
+		R.ThrowPower:FireServer(sel)
+		waitAttr("ThrowPowerSel", sel, ARM_WAIT)
+	end
+end
+
+local function eventLive()
+	return workspace:GetAttribute("EventActive") == true and workspace:GetServerTimeNow() < (tonumber(workspace:GetAttribute("EventEnd")) or 0)
+end
+
+local function clock(secs)
+	secs = math.max(0, math.floor(secs))
+	return ("%d:%02d"):format(secs // 60, secs % 60)
+end
+
+-- The highest zone you reach that still has a titan left this event; zone = nil while your reach is unknown
+-- (one uncapped throw measures it). nil outside the event and in its quiet start (TitanRamp = 0: no rolls).
+local function titanTarget()
+	if not Rain then
+		return nil
+	end
+	local now = workspace:GetServerTimeNow()
+	if not eventLive() then
+		stats.titan = "next in " .. clock((tonumber(workspace:GetAttribute("EventNextStart")) or now) - now)
+		return nil
+	end
+	local okRamp, ramp = pcall(Rain.TitanRamp)
+	if okRamp and ramp == 0 then
+		stats.titan = "quiet start (no titans roll yet)"
+		return nil
+	end
+	samePts()
+	if not full then
+		stats.titan = "measuring your reach"
+		return { name = "reach" }
+	end
+	local reach, best = math.floor(full.zf), nil
+	for _, f in ipairs(Rain.EventFish or {}) do
+		local z = tonumber(workspace:GetAttribute("TitanZone_" .. f.Id))
+		local left = (tonumber(workspace:GetAttribute("RainEvtNowCap_" .. f.Id)) or 0) - (tonumber(workspace:GetAttribute("RainEvtNow_" .. f.Id)) or 0)
+		if z and left > 0 and z <= reach and (not best or z > best.zone) then
+			best = { zone = z, name = f.Name, left = left }
+		end
+	end
+	stats.titan = best and ("%s, zone %d (%d left)"):format(best.name, best.zone, best.left) or ("none left in zones 1-%d"):format(reach)
+	return best
+end
+
 local sinceManage = 0
-local function castOnce()
+local function castOnce(aim)
 	local r = root()
 	if not r then
 		step("fish", "no character")
@@ -336,7 +466,8 @@ local function castOnce()
 	end
 	closeMeter() -- only if you walked onto the ledge yourself; LEAVE drops you on the cast spot
 	-- 777 baits: ArmSecret(true) makes the server grant SecretCastReady; the bait goes on the throw
-	if on.secret and attr("SecretCastReady") ~= true and num("SecretCastBaits") > 0 then
+	-- not on a titan throw: the roll fixes the fish, so the 777 would spend the titan chance too
+	if on.secret and not aim and attr("SecretCastReady") ~= true and num("SecretCastBaits") > 0 then
 		step("fish", "arm secret")
 		R.ArmSecret:FireServer(true)
 		waitAttr("SecretCastReady", true, ARM_WAIT)
@@ -357,9 +488,20 @@ local function castOnce()
 		say("SECRET CAST rolled: " .. (type(roll) == "table" and tostring(roll.Rarity or roll.rarity or roll[1] or "?") or tostring(rErr or roll)))
 		first("secret roll reply", roll, rErr)
 	end
+	local cap = aim and capFor(aim) or nil
+	step("fish", "set throw power")
+	setCap(cap)
 	local t0 = os.clock()
 	step("fish", "throw")
 	local res, err = invoke(R.Throw, BAR, useLucky)
+	-- a secret throw lands at full power whatever the cap (2026-11-29: capped for 21.50, landed 22.52)
+	if type(res) == "table" and tonumber(res.ZoneFloat) and not res.Secret then
+		remember(cap, tonumber(res.ZoneFloat))
+	end
+	local titan = type(res) == "table" and Rain and Rain.EventById and Rain.EventById[res.Fish]
+	if titan then
+		say("TITAN on the line: " .. tostring(titan.Name))
+	end
 	if type(res) == "table" and res.Secret then
 		first("secret throw reply", res.Fish, res.Zone, res.Size, res.Mutation)
 	end
@@ -394,6 +536,10 @@ local function castOnce()
 	local c, cErr = invoke(R.CatchFish, true)
 	if type(c) == "table" and c.Uid then
 		stats.casts += 1
+		if titan then
+			stats.titans += 1
+			name = "TITAN " .. tostring(titan.Name)
+		end
 		stats.last = ("%s %s"):format(def and def.Rarity or "?", name)
 		say(("%s%s%s, zone %s"):format(tag, c.New and "NEW " or "", stats.last, stats.zone))
 		sinceManage += 1
@@ -463,8 +609,13 @@ table.insert(
 local castFor, trainFor = CAST_FOR, TRAIN_FOR
 local phase, phaseEnds = "cast", 0 -- flips to "train" on the first pass
 local mode = "off"
+local target = nil
 
 local function pickMode(now)
+	target = on.titan and titanTarget() or nil
+	if target then
+		return "titan" -- overrides the cast / train turns until the titans you reach are gone
+	end
 	if on.cast and on.train then
 		if now >= phaseEnds then
 			phase = phase == "cast" and "train" or "cast"
@@ -483,16 +634,22 @@ task.spawn(function()
 				step("fish", "stop training")
 				stopTraining()
 			end
+			if mode == "titan" then
+				step("fish", "throw power back to max")
+				setCap(nil)
+			end
 			if m == "cast" and on.sell and sinceManage > 0 then
 				sinceManage = 0
 				manage()
 			end
 			mode = m
 			if m ~= "off" then
-				say("now " .. (m == "cast" and "casting" or "training"))
+				say("now " .. (m == "cast" and "casting" or m == "titan" and "hunting titans" or "training"))
 			end
 		end
-		if m == "cast" then
+		if m == "titan" then
+			castOnce(target.zone)
+		elseif m == "cast" then
 			castOnce()
 		elseif m == "train" then
 			trainTick()
@@ -773,6 +930,12 @@ Core:AddInput("TrainFor", {
 		trainFor = v
 	end),
 })
+Core:AddToggle("Titans", {
+	Text = "Auto Titan Event",
+	Tooltip = "During a Titan Event: lowers your throw power to land in the farthest titan zone you reach that still has titans, then the next one down. Back to max power after",
+	Default = false,
+	Callback = flag("titan"),
+})
 Core:AddToggle("Sell", {
 	Text = "Equip Best + Sell Rest",
 	Tooltip = "Every 5 casts: Equip Best fills your aquarium with the best fish, then Sell All sells the rest of the bag",
@@ -853,6 +1016,7 @@ table.insert(
 			{ "Zone", stats.zone },
 			{ "Mode", mode == "off" and "off" or mode .. (on.cast and on.train and (" %ds"):format(math.max(0, phaseEnds - now)) or "") },
 			{ "Casts", ("%d (%d lost)"):format(stats.casts, stats.lost) },
+			{ "Titans", ("%d caught, %s"):format(stats.titans, on.titan and stats.titan or "off") },
 			{ "Reps", ("%d (%d x2)"):format(stats.reps, stats.x2) },
 			{ "Bar", tostring(num("BarLevel")) },
 			{ "Rod", rod and tostring(rod.Name) or "-" },
@@ -894,6 +1058,9 @@ local function stopAll()
 		task.spawn(disarm)
 	end
 	running = false
+	if aimed then
+		pcall(R.ThrowPower.FireServer, R.ThrowPower, nil) -- leave the throw at full power
+	end
 	task.spawn(stopTraining)
 	pcall(closeMeter)
 	for _, c in ipairs(conns) do
