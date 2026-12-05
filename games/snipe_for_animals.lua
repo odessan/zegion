@@ -1,6 +1,9 @@
 --[[ Snipe for Animals -- hunt the best animal in range, train range between shots, equip best, sell, auto buy (134649509355224)
 
-     HUNT    : Remotes.HerdShoot(herdId), standing on the shooting line (the ScopeZone part at Spawn, Z=24).
+     HUNT    : Remotes.HerdShoot(herdId, false), standing on the shooting line. Game version 1085 added the
+               second argument (LuckySnipeSwitch.isOn(): true spends a Robux Lucky Snipe charge); the old
+               one-argument shot gets no reply at all, not even a refusal (2026-12-05). The line is
+               the ScopeZone part at Spawn, Z=24.
                Off the line the server answers HerdRefused(id, "Line"). Past your scope edge it answers "Far":
                the edge is ScopeReach.edge(ScopeZoom), and ScopeZoom grows with ScopePoints. Targets come from
                HerdList(stage) (every herd of a stage, rendered or not) and Herd.pose; lanes sit at a fixed Z,
@@ -17,6 +20,13 @@
                itself after ~1.2s and pays Gain ScopePoints every 0.5s from ~3s in. Leaving ends it. With both
                on, the hunt trains through each kill lock (a lock shorter than TRAIN_MIN waits on the line).
                Points needed per stage (start of its lane band): 3: 607, 4: 2.6K, 5: 12.6K, 6: 43K, 7: 170K.
+               x2: the server puts the next tap bubble's time in PlayerGui.Private.AfkTapAt (every 4-5.5s);
+               AfkBoost() at or after it sets AfkBoostUntil and points tick every 0.25s for ~1.3s (4 of 4),
+               before it nothing (about +30% points). Taken every training tick: 7 boosts in 45s live.
+     LUCKY   : off by default. HerdShoot(id, true) spends one Lucky Snipe you own (a Robux product: Gold /
+               Ruby / Rainbow, size 5-30) when the game's own switch is on (LuckySnipeOff unset). Sent only
+               with charges > 0; true with 0 charges caught a normal Silver BoneDragon. A real spend is
+               UNTESTED (0 charges owned on 2026-12-05): the first one prints "first Lucky Snipe charge".
      PETS    : EggAction("EquipBest") from anywhere ($31/s -> $78/s on the first try). SELL: EggAction("SellAll")
                sells every pet not equipped and not NoSell, only once the pen (MaxEquipped) is full.
      BUY     : one buy per pass, the cheapest affordable of those on. Training target: AfkUpgrade() from
@@ -41,9 +51,9 @@
        HerdShoot off the line            "Line"
        HerdShoot past the edge           "Far" (server-side, not just the client's tooFar)
        a second shot inside the lock     "Wait", every 0.35s for 12s
-       AfkBoost fired bare               no attribute change (it is the tap bubble's, needs the bubble)
+       AfkBoost before AfkTapAt          no attribute change (the bubble is not due yet; see TRAIN x2)
        GunShopBuy off the pad            "Walk up to the shop!"
-     Not wired: Lucky Snipe (LuckySnipeSwitch toggles a Robux product), FreeChestClaim (asks to join a
+     Not wired: buying Lucky Snipes (Robux) or LuckySnipeSwitch (the game's own switch), FreeChestClaim (asks to join a
        group), OfflineEarnings (the game claims it itself), Bounty (ReachStage 5+, untested), RedeemCode (no
        codes known), EquipTrail (the boost sums every claimed trail; equipping is cosmetic), every Dev* remote.
      Checklist remotes: ClaimTrail2 / EquipTrail2 / GunShopBuy2 / GunShopEquip2 are decompiler aliases of
@@ -121,6 +131,7 @@ local R = {
 	refused = Remotes:WaitForChild("HerdRefused"),
 	egg = Remotes:WaitForChild("EggAction"),
 	afkUp = Remotes:WaitForChild("AfkUpgrade"),
+	afkBoost = Remotes:WaitForChild("AfkBoost"),
 	gunBuy = Remotes:WaitForChild("GunShopBuy"),
 	farmUp = Remotes:WaitForChild("FarmUpgrade"),
 	scopeUse = Remotes:WaitForChild("ScopeUse"),
@@ -134,6 +145,8 @@ local AfkStation = require(Shared.AfkStation)
 local GunShop = require(Shared.GunShop)
 local Farm = require(Shared.Farm)
 local AnimalIndex = require(Shared.AnimalIndex)
+local LuckySnipe = require(Shared.LuckySnipe)
+local useLucky = false -- the panel's "Use Lucky Snipe charges"; charges are Robux-bought, never bought here
 local Inventory = require(Client:WaitForChild("Inventory"))
 local Scope = require(Client:WaitForChild("Scope"))
 -- a fired HerdShoot skips the game's catch reveal, so the screen never changes: show each catch in its own toast
@@ -282,8 +295,23 @@ local function myStation()
 	local folder = workspace:FindFirstChild("AfkStations")
 	return folder and folder:FindFirstChild(tostring(player.UserId))
 end
+local stats = { shots = 0, caught = 0, refused = 0, sold = 0, bought = 0, trails = 0, boosts = 0, lucky = 0, best = "-" }
+
 local function training()
 	return player:GetAttribute("AfkTraining") == true
+end
+
+-- the x2 bubble: the server writes the next bubble's time into PlayerGui.Private.AfkTapAt; AfkBoost at or after it
+-- sets AfkBoostUntil (+~1.3s of points every 0.25s), before it does nothing. One per AfkTapAt value
+local lastTapAt = nil
+local function tapBoost()
+	local priv = player.PlayerGui:FindFirstChild("Private")
+	local at = priv and priv:GetAttribute("AfkTapAt")
+	if type(at) == "number" and at ~= lastTapAt and Clock.now() >= at + 0.1 then
+		lastTapAt = at
+		R.afkBoost:FireServer()
+		stats.boosts += 1
+	end
 end
 
 -- the server only checks that you stand on the line, never the scope (2 catches with it closed, 2026-12-05)
@@ -323,7 +351,6 @@ local function unlocked()
 end
 
 -- hunt -----------------------------------------------------------------------
-local stats = { shots = 0, caught = 0, refused = 0, sold = 0, bought = 0, trails = 0, best = "-" }
 local dead = {} -- herd ids the server refused for good (Far / Gone / Yours)
 local lockUntil = 0
 -- killLockFor's second argument is not on the wire: the computed lock ran ~1.5s short on a size-1 catch,
@@ -420,7 +447,11 @@ local function shootOnce(alive)
 	replies[target.Id] = nil
 	stats.shots += 1
 	step("farm", "shoot")
-	R.shoot:FireServer(target.Id)
+	-- second arg is the Lucky Snipe switch (game 1085+): true spends a charge you own (true with 0 charges is a
+	-- normal shot, 2026-12-05); without the argument the server stays silent
+	local charges = LuckySnipe.owned(player)
+	local lucky = useLucky and charges > 0 and LuckySnipe.isOn(player)
+	R.shoot:FireServer(target.Id, lucky)
 	local t0 = os.clock()
 	while not replies[target.Id] and os.clock() - t0 < SHOT_REPLY do
 		task.wait(0.05)
@@ -433,6 +464,15 @@ local function shootOnce(alive)
 	end
 	if r[1] == "kill" then
 		stats.caught += 1
+		if lucky then
+			task.wait(0.3)
+			if LuckySnipe.owned(player) < charges then
+				stats.lucky += 1
+				first("Lucky Snipe charge spent", charges, "->", LuckySnipe.owned(player))
+			else
+				first("Lucky shot sent but no charge left the count", charges)
+			end
+		end
 		local animal, size, mutation, mystery, seenBefore = r[2], r[3], r[4], r[5], r[6]
 		local okLock, lock = pcall(Herd.killLockFor, false, 0, mystery, size, mutation, seenBefore)
 		lock = (okLock and tonumber(lock)) or Herd.KillLock or 6
@@ -480,6 +520,9 @@ local function trainUntil(t, alive)
 	step("farm", "training")
 	while alive() and os.clock() < t and errandsWaiting == 0 do
 		leaveScope() -- the line's scope intro lands ~1-2s after we touched it, often once we are here
+		if training() then
+			tapBoost()
+		end
 		task.wait(0.2)
 	end
 end
@@ -894,9 +937,17 @@ FarmBox:AddToggle("HideScope", {
 		end
 	end,
 })
+FarmBox:AddToggle("Lucky", {
+	Text = "Use Lucky Snipe charges",
+	Tooltip = "Each shot spends one Lucky Snipe you own (guaranteed Gold / Ruby / Rainbow, size 5x-30x) on the target picked above. Needs the game's own Lucky switch on. Never buys charges",
+	Default = false,
+	Callback = function(state)
+		useLucky = state
+	end,
+})
 FarmBox:AddToggle("Train", {
 	Text = "Auto Train (scope range)",
-	Tooltip = "Stands on your training target for scope points (range). With Auto Hunt on it trains through every kill lock",
+	Tooltip = "Stands on your training target for scope points (range) and takes every x2 bubble. With Auto Hunt on it trains through every kill lock",
 	Default = false,
 	Callback = guarded(function(state)
 		farmWant.train = state
@@ -969,6 +1020,8 @@ table.insert(
 			{ "Range", ("Z %d (stage %s)"):format(edge, tostring(stageN or "-")) },
 			{ "Target", tname and ("next %s $%s"):format(tname, fmt(tp)) or "max" },
 			{ "Caught", ("%d (%d shots)"):format(stats.caught, stats.shots) },
+			{ "Lucky", ("%d left, %d used"):format(LuckySnipe.owned(player), stats.lucky) },
+			{ "x2", tostring(stats.boosts) },
 			{ "Best", stats.best },
 			{ "Now", note },
 		})
