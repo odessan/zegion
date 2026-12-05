@@ -88,6 +88,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Fish an Anime!                      | `74729868188364`  | `fish_for_anime_rng.lua`               |
 | Fish for Sea Animals                | `90296841634441`  | `fish_for_sea_animals.lua`             |
 | Fish for Secret Animals             | `107192230357786` | `fish_for_secret_animals.lua`          |
+| Grow Wings                          | `135213262003668` | `grow_wings.lua`                       |
 | Jump for Cases                      | `93545804988403`  | `jump_for_cases.lua`                   |
 | Jump for SCP                        | `123724279728430` | `jump_for_scp.lua`                     |
 | Jump To Steal Soccer Players        | `133294838637122` | `jump_for_soccer_players.lua`          |
