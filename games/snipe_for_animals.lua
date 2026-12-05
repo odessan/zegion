@@ -29,6 +29,8 @@
                catch / travel flow turns it off: leaving by teleport kept the scope camera up at the station
                (Scriptable, WalkSpeed 0, "SHOOT AN ANIMAL!" aimed at the gun shop). Scope.exit() every training
                tick and on stop: 40 of 107 station samples scoped before, 0 of 128 after (2026-12-05).
+               Hunt alone keeps you on the line, so the scope stays up and looks frozen (no reveal plays for a
+               fired shot): every catch shows in the game's own Toast instead.
 
      Movement: teleport (PivotTo, like the game's own Travel.stand) between the line, the station and the
      gun pad, glide fallback. Z.moves 2026-12-05: glide held to 3000 studs/s, hop kept to 40.
@@ -132,6 +134,13 @@ local Farm = require(Shared.Farm)
 local AnimalIndex = require(Shared.AnimalIndex)
 local Inventory = require(Client:WaitForChild("Inventory"))
 local Scope = require(Client:WaitForChild("Scope"))
+-- a fired HerdShoot skips the game's catch reveal, so the screen never changes: show each catch in its own toast
+local okToast, Toast = pcall(require, Client:WaitForChild("Toast", 5))
+local function toast(msg)
+	if okToast and type(Toast) == "table" and Toast.show then
+		pcall(Toast.show, msg, Toast.Good)
+	end
+end
 
 -- the game turns its scope on when you land on the line and only turns it off in its own catch / travel
 -- flow; a teleport away leaves the scope camera up (Scriptable, WalkSpeed 0) aimed from wherever you are
@@ -426,6 +435,7 @@ local function shootOnce(alive)
 		lastLockAt = os.clock()
 		stats.best = ("%s%s x%s"):format(mutation and (tostring(mutation) .. " ") or "", tostring(animal), tostring(size))
 		say(("caught %s [%s] ($%s/s) at Z %d, lock %.1fs"):format(stats.best, Eggs.tierOf(animal), fmt(Eggs.petCash(animal)), z, lock))
+		toast(("Caught %s [%s] $%s/s"):format(stats.best, Eggs.tierOf(animal), fmt(Eggs.petCash(animal))))
 		return "kill"
 	end
 	local why = r[2]
