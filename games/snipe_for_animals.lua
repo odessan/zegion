@@ -30,7 +30,9 @@
                (Scriptable, WalkSpeed 0, "SHOOT AN ANIMAL!" aimed at the gun shop). Scope.exit() every training
                tick and on stop: 40 of 107 station samples scoped before, 0 of 128 after (2026-12-05).
                Hunt alone keeps you on the line, so the scope stays up and looks frozen (no reveal plays for a
-               fired shot): every catch shows in the game's own Toast instead.
+               fired shot): every catch shows in the game's own Toast instead. The server never checks the
+               scope, only the line, so "Hide the scope view" (on by default) closes it on Scope.Changed:
+               hunt only 30s, scope 0/117 samples, 3 catches; hunt + train 40s, 0/158, 4 catches.
 
      Movement: teleport (PivotTo, like the game's own Travel.stand) between the line, the station and the
      gun pad, glide fallback. Z.moves 2026-12-05: glide held to 3000 studs/s, hop kept to 40.
@@ -283,6 +285,9 @@ end
 local function training()
 	return player:GetAttribute("AfkTraining") == true
 end
+
+-- the server only checks that you stand on the line, never the scope (2 catches with it closed, 2026-12-05)
+local hideScope = true
 local function toStation()
 	leaveScope()
 	local st = myStation()
@@ -553,6 +558,16 @@ local function setFarm()
 		say("idle")
 	end
 end
+
+-- the line's ScopeZone opens the scope ~1-2s after each landing; with the farm on, close it as it opens
+table.insert(
+	conns,
+	Scope.Changed:Connect(function(active)
+		if active and hideScope and farm.on then
+			task.defer(leaveScope)
+		end
+	end)
+)
 
 -- pets -----------------------------------------------------------------------
 local petWant = { equip = false, sell = false }
@@ -866,6 +881,17 @@ FarmBox:AddDropdown("PickBy", {
 	Multi = false,
 	Callback = function(v)
 		pickRarest = v == "Rarest"
+	end,
+})
+FarmBox:AddToggle("HideScope", {
+	Text = "Hide the scope view",
+	Tooltip = "Closes the game's sniper scope whenever it opens while the farm runs: normal camera, catches unchanged",
+	Default = true,
+	Callback = function(state)
+		hideScope = state
+		if state and farm.on then
+			leaveScope()
+		end
 	end,
 })
 FarmBox:AddToggle("Train", {
