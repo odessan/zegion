@@ -1,13 +1,19 @@
 --[[ Fish for Secret Animals -- instant perfect casts, training, upgrades, best beasts penned (107192230357786)
 
-     FISH   : cast back to back from the ledge: every cast perfect, none of the throw / flight / reel /
-              reveal sequence, ~40 casts a minute (the server's 1.5s cast cooldown is the cap)
+     FISH   : rides your pet out to the farthest spot your Power reaches and casts from it, back to back:
+              ~35 casts a minute in your best biome, none of the throw / flight / reel / reveal sequence.
+              No ride pet: casts from the ledge instead (~10 a minute since v331). Pair it with the game's
+              own Settings > Auto Sell: those catches sell on the spot, no stall trips
      TRAIN  : stand on your plot's pull-up bar and train, pressing every 2x rep (the only XP / Power
               source: catches give none). Both on: fish FISH_FOR, train TRAIN_FOR, repeat
      PEN    : the Beasts panel's "Equip Best" every few seconds, so your best catch earns at once
      SELL   : storage holds 100; at SELL_AT the cheapest stored beasts are sold at the SELL stall
      BUY    : next rod / next pull-up bar as soon as cash covers it; keeps the best cash bait stocked
      EXTRAS : daily + index rewards, nest eggs once ready, every code in the game's Config, best pet
+     LEGENDS: everything above also runs in the Sea of Legends (World 2, Prestige 1 or 2e13 Power):
+              its ledge, its gym, its stall, Legend Power for the reach. There the bar toggle buys
+              Legend bars, plus Legend pen tiers and Mastery points, all with Legend Coins.
+              Buttons take you there and back
 
      How it works (probed live, v300): a cast is CastBegin() -> Cast(bar, power) -> ClaimCatch(id),
      all RemoteFunctions through PlayerScripts.Client.Net. Cast's first argument is the client's own
@@ -23,7 +29,24 @@
      Buy("Rod", id), Buy("Bait", id), RedeemCode, Claim, NestHatch all answer from anywhere.
      SellBeast(id) says "Walk up to the SELL stall to sell." away from Map.Stands.Sell (took at 7
      studs); it pays V x Config.SellSeconds. Sell() with no id sells only the beast you carry.
-     PROBED AND DEAD: cast power > 1 (clamped), rerolling a secret cast, Sell() as a bulk sell.
+     v331 (2026-12-07): the server now refuses a ledge Cast (bare nil) until ~FlightTime(Distance) after
+     the last one landed: 5.1s at 6290 studs, so ~6.3s a catch. Riding is the way round it: at the
+     ledge, Ride("sea", petId) mounts a NestRides pet and puts you on the lane; the client may then
+     PivotTo the rider anywhere up to Config.CastDistanceFor(Power) - FishAhead past LedgeX (the
+     game's own AfkRejoin does the same), and CastBegin("ride") -> Cast(nil, nil) -> ClaimCatch lands
+     every ~1.7s in the biome under the pet (Anomaly at 6128, Distance 6264), position untouched.
+     Ride("shore") then Ride("off") brings you back. Settings.AutoSell (SetSetting "AutoSell", a
+     rarity Id or "") makes ClaimCatch answer "sold", cash; never an only copy, shiny, Kaiju, legend.
+     PROBED AND DEAD: cast power > 1 (clamped), rerolling a secret cast, Sell() as a bulk sell,
+     ride-casting past your reach ("Too far out! Train to fish this far."), Ride("sea") away from
+     the ledge ("Ride up to the water first!"), SellBeast away from the stall (still stall-only).
+     SellAll sells every unlocked, unpenned beast, Secrets included: not wired.
+     Sea of Legends (probed 2026-12-07): Remotes.Legends "Go" / "Back" travel from anywhere (World
+     attribute 1 <-> 2); Config.Legend holds LedgeX / CastLineX (+20000), LaneLength 2604 and the bar,
+     pen and Mastery prices. Map.Legends.Hub has its own Gym.PullUpBar_<PlotIndex> and Stands.Sell.
+     CastBegin / Cast / ClaimCatch, Ride("sea") at its ledge, StartTraining at its bar all work as in
+     World 1 (Legend Strength 0 -> 3 in 12s). BuyTier("Bar") answers false there; the Legend bar is
+     Legends("Bar") -> true, name. Legends("Pen") -> true. Legends("Mastery", node, 1) -> true, 1.
      Not wired (Robux): NestInsta, AutoThrow pass, premium baits / rods' Robux route, Admin remote.
      Movement: hop, kept to 80 studs per jump, glide held to 3000 studs/s (Z.moves 2026-11-21, user's
      standing yes to teleports).
@@ -35,6 +58,10 @@
 local HOP_MAX = 80 -- studs per jump; the measured keep. Lower if hops start snapping back.
 local HOP_SETTLE = 0.25 -- seconds after a hop before CastBegin; at 0 the server hasn't seen the move yet
 local CAST_GAP = 1.5 -- Config.CastCooldown; seconds between CastBegins. Raise if begins get refused in a row.
+local RIDE_GAP = 1.7 -- seconds between landed casts from a pet (measured 1.67-1.87); lower = more nil casts
+local REACH_MARGIN = 60 -- studs short of your cast reach where the pet parks; past the reach is "Too far out!"
+local RIDE_SETTLE = 2 -- after Ride("sea") / Ride("shore"), for the server's trip to finish
+local RIDE_RETRY = 15 -- after a refused ride-out, ledge casting for this long before trying the pet again
 local CALL_TIMEOUT = 8 -- seconds before a hung InvokeServer is abandoned
 local RETRY = 2 -- seconds after a refused step
 local FISH_FOR = 300 -- seconds of fishing per cycle when training is on too (panel input)
@@ -98,6 +125,17 @@ local okCast, Cast = pcall(function()
 	return require(player.PlayerScripts.Client:WaitForChild("Cast", 10))
 end)
 local castHoldPrev, castMuted = nil, false
+
+-- The remotes skip the game's reveal, so nothing on screen says a catch landed: put each one in the
+-- game's own toast. Its 4th argument is a key: a new toast replaces the last one instead of stacking.
+local okUI, GameUI = pcall(function()
+	return require(player.PlayerScripts.Client:WaitForChild("UI", 10))
+end)
+local function toast(msg, kind)
+	if okUI and type(GameUI) == "table" and type(GameUI.toast) == "function" then
+		pcall(GameUI.toast, msg, kind, 2.5, "zegionCatch")
+	end
+end
 local function muteAutoCast(on)
 	if not (okCast and type(Cast) == "table") or castMuted == on then
 		return
@@ -141,12 +179,41 @@ local function state()
 	return type(Net.State) == "table" and Net.State or {}
 end
 
+-- The Sea of Legends (World 2) runs the same mechanics on its own map 20000 studs east: its own ledge,
+-- gym, sell stall, Legend Coins, Legend Power and the Legends remote for bars / pen / mastery.
+-- Everything world-shaped is read per call, so a portal mid-run just switches the farm over.
+local L2 = Config.Legend
+local function two()
+	return L2 ~= nil and player:GetAttribute("World") == 2
+end
+local function hub() -- the folder holding this world's Gym and Stands
+	local map = workspace:FindFirstChild("Map")
+	if two() then
+		local legends = map and map:FindFirstChild("Legends")
+		return legends and legends:FindFirstChild("Hub")
+	end
+	return map
+end
+local function ledgeX()
+	return two() and L2.LedgeX or Config.LedgeX or -117.2
+end
+local function castLineX()
+	return two() and L2.CastLineX or Config.CastLineX or -129.2
+end
+local function coins()
+	return tonumber(player:GetAttribute(two() and "LegendCoins" or "Cash")) or 0
+end
+
+-- The beasts the game shows in this world (BeastInWorld), so a sell in one world never thins the other.
 local function beasts()
 	local all, stored = 0, {}
+	local inWorld = Config.BeastInWorld
 	for _, b in pairs(state().Beasts or {}) do
-		all += 1
-		if b.S == "store" and not b.L then
-			stored[#stored + 1] = b
+		if not inWorld or inWorld(b, two()) then
+			all += 1
+			if b.S == "store" and not b.L then
+				stored[#stored + 1] = b
+			end
 		end
 	end
 	return all, stored
@@ -162,26 +229,48 @@ local function root()
 end
 
 -- The cast box from the game's own numbers: between the cast line and the ledge, mid-lane.
-local LEDGE = Vector3.new(
-	((Config.CastLineX or -129.2) + (Config.LedgeX or -117.2)) / 2,
-	87.2,
-	((Config.CastZ0 or -6.8) + (Config.CastZ1 or 85.5)) / 2
-)
+local LEDGE_Z = ((Config.CastZ0 or -6.8) + (Config.CastZ1 or 85.5)) / 2
+local function ledge()
+	return Vector3.new((castLineX() + ledgeX()) / 2, 87.2, LEDGE_Z)
+end
 
 local function barSpot()
-	local gym = workspace:FindFirstChild("Map") and workspace.Map:FindFirstChild("Gym")
+	local h = hub()
+	local gym = h and h:FindFirstChild("Gym")
 	local bar = gym and gym:FindFirstChild("PullUpBar_" .. tostring(player:GetAttribute("PlotIndex")))
 	return bar and bar:GetPivot().Position + Vector3.new(0, 3, 0)
 end
 
 local function stallSpot()
-	local stands = workspace:FindFirstChild("Map") and workspace.Map:FindFirstChild("Stands")
+	local h = hub()
+	local stands = h and h:FindFirstChild("Stands")
 	local sell = stands and stands:FindFirstChild("Sell")
 	local p = sell and sell:GetPivot().Position
 	return p and Vector3.new(p.X - 7, 87.2, p.Z) -- 7 studs in front of the stall, hub side (took live)
 end
 
 local stopTraining -- below; a hop off the bar needs it
+
+local function atSea()
+	local char = player.Character
+	return char ~= nil and char:GetAttribute("RideSea") == true
+end
+
+-- Back to shore and off the pet: every other step (bar, stall, ledge) is on foot.
+local function offSea()
+	local char = player.Character
+	if not (char and char:GetAttribute("Riding")) then
+		return
+	end
+	if atSea() then
+		call("Ride", "shore")
+		task.wait(RIDE_SETTLE)
+	end
+	if char:GetAttribute("Riding") then -- shore after a sea ride usually dismounts by itself
+		call("Ride", "off")
+	end
+	task.wait(1) -- a hop straight after the dismount was pulled back once
+end
 
 -- Teleport first, in jumps of at most HOP_MAX. A hop off the bar can be undone, and landing back in
 -- the bar's circle makes the game's own controller start training again (seen live: the farm then sat
@@ -191,6 +280,8 @@ local function hopTo(spot)
 	if not (r and spot) then
 		return false
 	end
+	offSea()
+	r = root() or r
 	for try = 1, 3 do
 		stopTraining()
 		local from = r.Position
@@ -286,18 +377,119 @@ local function sellDown(alive)
 	say(("sold %d, %d beasts left"):format(n, all))
 end
 
+local function claim(c)
+	local got, where, money = call("ClaimCatch", c.Id)
+	if not got then
+		stats.refused += 1
+		fire("CastEnd")
+		say("claim refused: " .. tostring(where))
+		return
+	end
+	stats.caught += 1
+	local what = ("%s %s%s"):format(tostring(c.Rarity), c.Mutation and c.Mutation ~= "" and (c.Mutation .. " ") or "", tostring(c.Name))
+	stats.last = what .. " " .. fmt(c.Value) .. "/s"
+	if where == "sold" then -- the game's own Auto Sell setting took it
+		stats.sold += 1
+		stats.soldFor += tonumber(money) or 0
+	end
+	say(("caught %s in %s (%s)"):format(what, tostring(c.Biome), tostring(where or "storage")))
+	toast(
+		("Caught %s! %s/s%s"):format(what, fmt(c.Value), where == "sold" and (" (sold " .. fmt(money) .. ")") or ""),
+		c.Secret and "gold" or "info"
+	)
+end
+
+-- A pet to ride: an equipped one you can ride first, else any ride you own.
+local function ridePet()
+	local rides = state().NestRides or {}
+	for _, id in ipairs(state().PetsOn or {}) do
+		if rides[id] then
+			return id
+		end
+	end
+	return next(rides)
+end
+
+-- Cast from the pet at the far end of your reach. False = no pet (or it was refused): use the ledge.
+local rideOffUntil = 0
+local function rideCast()
+	local pet = os.clock() >= rideOffUntil and ridePet()
+	local char = player.Character
+	if not (pet and char) then
+		return false
+	end
+	if not atSea() then
+		if not hopTo(Vector3.new(ledgeX() - 2, 87.2, LEDGE_Z)) then
+			task.wait(RETRY)
+			return true
+		end
+		local ok, msg = call("Ride", "sea", pet)
+		local untilT = os.clock() + RIDE_SETTLE + 3
+		while ok and not atSea() and os.clock() < untilT do
+			task.wait(0.1)
+		end
+		if not (ok and atSea()) then
+			-- "Finish what you're doing first!" = a cast or training the server still holds open
+			rideOffUntil = os.clock() + RIDE_RETRY
+			say(("ride out refused (%s %s), casting from the ledge"):format(tostring(ok), tostring(msg)))
+			return false
+		end
+		task.wait(RIDE_SETTLE) -- the ride-out trip parks the pet at the lane start; moving it sooner gets undone
+	end
+	local power = tonumber(player:GetAttribute(two() and "LegendPower" or "Power")) or 1
+	local reach = Config.CastDistanceFor(power, 1, Config.PowerBarMax)
+	local lane = (two() and L2.LaneLength or Config.LaneLength) or math.huge
+	local x = math.clamp(
+		reach - ((Config.Ride or {}).FishAhead or 18) - REACH_MARGIN,
+		20, -- the sea starts 14 past the ledge (Ride.lua's lane box)
+		lane - 40
+	) + ledgeX()
+	local piv = char:GetPivot()
+	if math.abs(piv.X - x) > 30 then
+		char:PivotTo(CFrame.new(x, piv.Y, piv.Z) * piv.Rotation)
+		task.wait(1.5) -- the first cast after the move landed at 1.5s
+		if math.abs(char:GetPivot().X - x) > 30 then
+			return true -- undone (a Pond catch, seen live): move again on the next pass, never cast short
+		end
+	end
+	local w = RIDE_GAP - (os.clock() - lastCast)
+	if w > 0 then
+		task.wait(w)
+	end
+	local ok, why = call("CastBegin", "ride")
+	if ok ~= true then
+		stats.refused += 1
+		say("ride cast refused: " .. tostring(why))
+		task.wait(RETRY)
+		return true
+	end
+	local c = call("Cast", nil, nil)
+	if type(c) ~= "table" or not c.Id then
+		fire("CastEnd")
+		task.wait(0.3) -- too soon after the last catch: the server answers nil
+		return true
+	end
+	lastCast = os.clock()
+	claim(c)
+	return true
+end
+
 local casting = false -- a cast in flight: leaveLedge waits for it, or it lands you back on the ledge
 local function castOnceInner(alive)
 	stopTraining()
 	if want.sell then
 		sellDown(alive)
 	end
+	if rideCast() then
+		return
+	end
 	local r = root()
 	if not r then
 		task.wait(RETRY)
 		return
 	end
-	if (flat(r.Position) - flat(LEDGE)).Magnitude > 6 and not hopTo(LEDGE) then
+	local spot = ledge()
+	if (flat(r.Position) - flat(spot)).Magnitude > 6 and not hopTo(spot) then
 		task.wait(RETRY)
 		return
 	end
@@ -329,17 +521,7 @@ local function castOnceInner(alive)
 		task.wait(0.3)
 		return
 	end
-	local got, where = call("ClaimCatch", c.Id)
-	if got then
-		stats.caught += 1
-		local what = ("%s %s%s"):format(tostring(c.Rarity), c.Mutation and c.Mutation ~= "" and (c.Mutation .. " ") or "", tostring(c.Name))
-		stats.last = what .. " " .. fmt(c.Value) .. "/s"
-		say(("caught %s in %s (%s)"):format(what, tostring(c.Biome), where == "pen" and "pen" or "storage"))
-	else
-		stats.refused += 1
-		fire("CastEnd")
-		say("claim refused: " .. tostring(where))
-	end
+	claim(c)
 end
 
 local function castOnce(alive)
@@ -374,7 +556,7 @@ local function trainFor(seconds, alive)
 			fire("DoubleRep")
 			task.wait(0.3)
 		end
-		say(("training (level %s)"):format(tostring(player:GetAttribute("Level") or "?")))
+		say(("training (level %s)"):format(tostring(player:GetAttribute(two() and "LegendStrength" or "Level") or "?")))
 		task.wait(0.1)
 	end
 end
@@ -454,10 +636,11 @@ function leaveLedge()
 	while casting and os.clock() < untilT do
 		task.wait(0.1)
 	end
+	offSea()
 	local r = root()
 	local p = r and r.Position
-	if p and p.X >= (Config.CastLineX or -129.2) - 1 and math.abs(p.Z - LEDGE.Z) < 60 then
-		r.CFrame = CFrame.new(Vector3.new((Config.CastLineX or -129.2) - 6, p.Y, p.Z))
+	if p and p.X >= castLineX() - 1 and p.X <= ledgeX() + 1 and math.abs(p.Z - LEDGE_Z) < 60 then
+		r.CFrame = CFrame.new(Vector3.new(castLineX() - 6, p.Y, p.Z))
 	end
 	task.wait(0.3)
 	muteAutoCast(false)
@@ -499,8 +682,58 @@ for _, b in ipairs(Config.Baits or {}) do
 	end
 end
 
-local buy = { rod = false, bar = false, bait = false }
+-- Sea of Legends spends Legend Coins through the Legends remote: "Bar" (next Legend bar), "Pen" (next
+-- Legend pen tier), "Mastery", node, 1 (one point; the first point is free). Prices from LegendConfig.
+local function attr(name)
+	return tonumber(player:GetAttribute(name)) or 0
+end
+local function cheapestMastery()
+	local mine = { Mastery = {} }
+	for _, n in ipairs(L2.Mastery.Nodes) do
+		mine.Mastery[n.Id] = attr("Mastery" .. n.Id)
+	end
+	local best, bestPrice
+	for _, n in ipairs(L2.Mastery.Nodes) do
+		local p = Config.MasteryPrice(mine, n.Id)
+		if p and (not bestPrice or p < bestPrice) then
+			best, bestPrice = n.Id, p
+		end
+	end
+	return best, bestPrice
+end
+
+local buy = { rod = false, bar = false, bait = false, pen = false, mastery = false }
+local function legendBuys()
+	local lc = attr("LegendCoins")
+	local bar = buy.bar and Config.LegendBarPrice and Config.LegendBarPrice({ LegendBarTier = attr("LegendBarTier") })
+	if bar and bar <= lc then
+		local ok, name = call("Legends", "Bar")
+		if ok then
+			stats.bars += 1
+			log("bought legend bar", tostring(name), fmt(bar))
+			lc -= bar
+		end
+	end
+	local pen = buy.pen and Config.LegendPenPrice and Config.LegendPenPrice({ LegendPenTier = attr("LegendPenTier") })
+	if pen and pen <= lc and call("Legends", "Pen") then
+		log("bought legend pen tier", attr("LegendPenTier"), fmt(pen))
+		lc -= pen
+	end
+	local node, price = nil, nil
+	if buy.mastery and Config.MasteryPrice then
+		node, price = cheapestMastery()
+	end
+	if node and price <= lc and call("Legends", "Mastery", node, 1) then
+		log("mastery", node, attr("Mastery" .. node), fmt(price))
+	end
+end
+
 local buyer = makeLoop(function(alive)
+	if two() then
+		legendBuys()
+		sleep(BUY_EVERY, alive)
+		return
+	end
 	local cash = tonumber(player:GetAttribute("Cash")) or 0
 	local rod = buy.rod and nextRod()
 	if rod and rod.Price <= cash then
@@ -538,7 +771,11 @@ local claimer = makeLoop(function(alive)
 	if extras.claims then
 		call("Claim", "Daily")
 		local done = state().IndexClaimed or {}
-		for _, b in ipairs(Config.Biomes or {}) do
+		local biomes = table.clone(Config.Biomes or {})
+		for _, b in ipairs(L2 and L2.Biomes or {}) do
+			table.insert(biomes, b)
+		end
+		for _, b in ipairs(biomes) do
 			if not alive() then
 				break
 			end
@@ -589,7 +826,7 @@ local Farm = Tab:AddLeftGroupbox("Farm", "anchor")
 
 Farm:AddToggle("AutoFish", {
 	Text = "Auto perfect cast",
-	Tooltip = "Cast back to back from the ledge: perfect every time, no animation (~40 a minute)",
+	Tooltip = "Rides your pet out as far as your Power reaches and casts from it: ~35 a minute, no animation. No ride pet: from the ledge (~10 a minute)",
 	Default = false,
 	Callback = function(on)
 		pcall(setBody, "fish", on)
@@ -655,7 +892,7 @@ local function buyRow(idx, key, text, tip)
 		Default = false,
 		Callback = function(on)
 			buy[key] = on
-			local any = buy.rod or buy.bar or buy.bait
+			local any = buy.rod or buy.bar or buy.bait or buy.pen or buy.mastery
 			if any ~= buyer.on then -- set() on every row would start one buyer per row
 				pcall(buyer.set, any)
 			end
@@ -663,8 +900,32 @@ local function buyRow(idx, key, text, tip)
 	})
 end
 buyRow("AutoRod", "rod", "Auto buy next rod", "Buys the next rod (cash) as soon as you can afford it")
-buyRow("AutoBar", "bar", "Auto buy next pull-up bar", "Buys the next bar as soon as you can afford it: XP per rep doubles each tier")
+buyRow("AutoBar", "bar", "Auto buy next pull-up bar", "Buys the next bar as soon as you can afford it: XP per rep doubles each tier. In the Sea of Legends, the next Legend bar (Legend Coins)")
 buyRow("AutoBait", "bait", "Auto buy bait", "Keeps " .. BAIT_MIN .. "+ " .. (BEST_BAIT and BEST_BAIT.Name or "bait") .. " stocked. Premium baits are left alone")
+buyRow("AutoLegendPen", "pen", "Auto buy Legend pen", "Sea of Legends: the next Legend pen tier (+2 slots) with Legend Coins")
+buyRow("AutoMastery", "mastery", "Auto buy Mastery", "Sea of Legends: the cheapest Mastery point (Luck / Mutation / Size) with Legend Coins")
+
+local Sea = Tab:AddLeftGroupbox("Sea of Legends", "crown")
+Sea:AddButton({
+	Text = "Go to the Sea of Legends",
+	Func = function()
+		task.spawn(function()
+			offSea()
+			local ok, msg = call("Legends", "Go")
+			say(ok and "in the Sea of Legends" or ("Sea of Legends: " .. tostring(msg)))
+		end)
+	end,
+})
+Sea:AddButton({
+	Text = "Back to the hub",
+	Func = function()
+		task.spawn(function()
+			offSea()
+			local ok, msg = call("Legends", "Back")
+			say(ok and "back in the hub" or ("back: " .. tostring(msg)))
+		end)
+	end,
+})
 
 local Ext = Tab:AddRightGroupbox("Extras", "gift")
 local function extraRow(idx, key, text, tip)
@@ -701,9 +962,9 @@ table.insert(conns, RunService.Heartbeat:Connect(function()
 	nextStrip = now + 0.5
 	local all = beasts()
 	pcall(Window.SetStatus, Window, {
-		{ "Cash", fmt(player:GetAttribute("Cash")) },
-		{ "Income", fmt(player:GetAttribute("Income")) .. "/s" },
-		{ "Level", tostring(player:GetAttribute("Level") or "-") },
+		{ two() and "Coins" or "Cash", fmt(coins()) },
+		{ "Income", fmt(player:GetAttribute(two() and "LegendIncome" or "Income")) .. "/s" },
+		{ "Level", tostring(player:GetAttribute(two() and "LegendStrength" or "Level") or "-") },
 		{ "Caught", stats.caught .. (stats.refused > 0 and (" (" .. stats.refused .. " refused)") or "") },
 		{ "Beasts", all .. "/" .. tostring(Config.MaxBeasts or 100) },
 		{ "Sold", stats.sold .. " for " .. fmt(stats.soldFor) },
