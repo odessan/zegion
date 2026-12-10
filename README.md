@@ -92,6 +92,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Jump for Cases                      | `93545804988403`  | `jump_for_cases.lua`                   |
 | Jump for SCP                        | `123724279728430` | `jump_for_scp.lua`                     |
 | Jump To Steal Soccer Players        | `133294838637122` | `jump_for_soccer_players.lua`          |
+| Mount Soreya                        | `118517641508250` | `mount_soreya.lua`                     |
 | My Anime Mine                       | `79389059854988`  | `my_anime_mine.lua`                    |
 | My Dancing Animals!                 | `102602309625870` | `dancing_animals.lua`                  |
 | My Seafood Stand!                   | `72896199592423`  | `my_seafood_stand.lua`                 |

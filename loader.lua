@@ -125,6 +125,7 @@ local GAMES = {
 	["93545804988403"] = "jump_for_cases.lua", -- Jump for Cases
 	["131424283721618"] = "cast_for_fish.lua", -- Cast for Fish
 	["92217196997060"] = "cast_for_sea_monster.lua", -- Cast for Sea Monster
+	["118517641508250"] = "mount_soreya.lua", -- Mount Soreya
 	["129081220403721"] = "throw_a_seed.lua", -- Throw a Seed
 	["90296841634441"] = "fish_for_sea_animals.lua", -- Fish for Sea Animals
 	["106516810880035"] = "wish_for_anime.lua", -- Wish for Anime
