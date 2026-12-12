@@ -135,6 +135,7 @@ local GAMES = {
 	["128516664027669"] = "throw_egg_to_space.lua", -- Throw Egg to Space
 	["134649509355224"] = "snipe_for_animals.lua", -- Snipe for Animals
 	["135213262003668"] = "grow_wings.lua", -- Grow Wings
+	["83797409483112"] = "golf_for_animals.lua", -- Golf for Animals
 
 	-- dump / dump_v2 aren't here, and aren't in the repo at all: they're local tools you
 	-- paste in when you want them, not things that should fire the moment you join.
