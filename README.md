@@ -116,6 +116,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Steal A Verity!                     | `107164765081465` | `steal_a_verity.lua`                   |
 | Sniper Arena                        | `119259569670784` | `sniper_arena.lua`                     |
 | Snipe for Animals                   | `134649509355224` | `snipe_for_animals.lua`                |
+| Snipe for Fish                      | `96465089454093`  | `snipe_for_fish.lua`                   |
 | Slash per Click                     | `101558013317432` | `slash_per_click.lua`                  |
 | Assassins Leveling                  | `120731410233153` | `assassins_leveling.lua`               |
 | Snow Shoveling Adventure            | `101893542756730` | `snow_shoveling_adventure.lua`         |
