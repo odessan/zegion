@@ -12,8 +12,9 @@
      LINE    : the next few expected moves (client engine, so less sure than the list).
      AUTO    : plays the best move in bot games only. Bot games don't count for tasks (the game's Tasks page says so).
 
-     Works in : any board with a position (bot, online, watch, analysis, review, puzzles). Variants still
-               get a list; the engines only know standard chess, so that list is noise.
+     Works in : any board with a position. If you have a color, only when it's your move (live or
+               while stepping). Analysis with no seat still lists both sides. Variants still get a
+               list; the engines only know standard chess, so that list is noise.
                Every online move carries a count of the turns on which an engine search or an arrow was
                seen (App.tripCode), and staff have a "Cheat review" page.
 
@@ -95,12 +96,25 @@ local function sortRows(rows)
 end
 
 -- position -------------------------------------------------------------------
--- no board, or waiting for the bot: the move list only runs on your turn
+-- no board, or their clock / a position they played from
 local function blocked(s)
 	if not s or s.kind == "idle" then
 		return "open a game or the Analysis board"
-	elseif s.kind == "bot" and not s.over and not s:isMyTurn() then
-		return "bot's turn"
+	elseif s.myColor then
+		local ply = s.viewPly or #s.ucis
+		local who = s.movers and s.movers[ply + 1]
+		if who then
+			if who ~= s.myColor then
+				return "their turn"
+			end
+		elseif not s.over then
+			local ok, mine = pcall(function()
+				return s:isMyTurn()
+			end)
+			if ok and not mine then
+				return "their turn"
+			end
+		end
 	end
 	return nil
 end
@@ -505,7 +519,7 @@ Moves:AddButton({
 
 Opts:AddToggle("Show", {
 	Text = "Show best moves",
-	Tooltip = "Ranks the position on the current board",
+	Tooltip = "Ranks the position when it's your move",
 	Default = true,
 	Callback = function(state)
 		on = state
