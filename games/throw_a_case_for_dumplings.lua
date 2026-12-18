@@ -13,13 +13,19 @@
      TRAIN  : standing on your bar pad IS training: the game's TrainController starts it on touch and the
               server pays ~2 reps/s by itself (Iron Bar 3/rep: +30 Power in 5s idle). Rep(true), the x2
               bubble's rep, sent every TAP_GAP adds ~20% (+37 vs +30 in 5s); Rep spam faster adds nothing.
+              The bubble's badge (x1 / x1.2 / x1.5 / x2 / x3, weights 50/25/14/8/3) is the server's own
+              BonusMult attribute, re-rolled every ~4s; the server pays ONE bonus per roll, PerRep x
+              BonusMult (+19K at x1, +22.8K at x1.2, +28.5K at x1.5, probed 2026-12-18). Waiting for a high
+              roll only forfeits the low ones, so tapping every beat is already the maximum.
               Training holds you at the bar with an AlignPosition, so the script calls the game's own
               TrainController.Stop() before every move away (a teleport without it is pulled back).
      BOTH   : Throw + Train on together take turns: "Throws per turn" throws, then "Train seconds".
      PLACE  : PlaceBest, from anywhere, whenever an unplaced squishy beats the weakest placed one or a
               slot is free. SELL: Sell(uid), from anywhere (proven 76 studs from the sell pad), sells
-              unplaced squishies that earn less than your weakest placed one, never a kept rarity and never
-              a mutated one unless you allow it. SellAll is never used: it ignores those protections.
+              unplaced squishies that earn less than your weakest placed one, never a kept rarity or a
+              kept mutation (Ruby x10 and Rainbow x20 by default). Keeping every mutation filled the
+              60-slot bag (60/60 mutated, 2026-12-18) and a full bag refuses every throw ("Backpack
+              full!"). SellAll is never used: it ignores those protections.
      BUY    : BuyBar, BuyCrate(next), ExpandPlot, all from anywhere and strictly in order (BuyCrate(5) while
               owning 3 answered false, no charge). Cheapest affordable first, one per pass.
      CLAIM  : ClaimIndexAll, ClaimFree, OfflineClaim, ClaimDaily (when DailyNext passes), ClaimQuest(i) for
@@ -27,7 +33,9 @@
               free season track (refused below 50 stars; UNPROVEN past it).
      SANTA  : the SantaFly event (or SantaState) gives a drop's id, t0, seed, count; SantaDrop.plan() lays
               out every gift. The script teleports to each landed gift and sends SantaClaim(id, i).
-              UNPROVEN: no drop happened during the build.
+              SantaState returns a LIST of live drops. 4 gifts claimed live (2026-12-18). Arrival is
+              judged flat: aiming 3 studs over the first raycast hit and requiring 3 studs in 3D made
+              the trip re-jump in place forever after the last gift, and throwing waited behind it.
 
      Movement (measured 2026-12-18): a direct teleport of ~85 studs held (plot -> throw line); the hop
      ladder held to 40 and ran out of floor, not into a revert. Trips here are all under ~150 studs and go
@@ -92,9 +100,9 @@ end
 local running = true
 local conns = {}
 local throwOn, trainOn, tapOn, luckyOn, toastOn = false, false, true, false, true
-local placeOn, sellOn, sellMutated = false, false, false
+local placeOn, sellOn = false, false
 local barOn, caseOn, plotOn, claimOn, santaOn = false, false, false, false, false
-local keepRarity = {}
+local keepRarity, keepMutation = {}, {} -- keepMutation is keyed by the item's m (1 = none)
 local THROWS_PER_TURN, TRAIN_SECONDS = 15, 45
 local stats = { throws = 0, since = os.clock(), last = "-", best = 0, bestName = "-", sold = 0, soldCash = 0, gifts = 0 }
 
@@ -186,16 +194,25 @@ local function put(pos)
 	end
 end
 
--- JUMP-sized teleports, each checked; two undone jumps in a row give up.
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z).Magnitude
+end
+
+-- JUMP-sized teleports, each checked; two undone jumps in a row give up. Arrival is judged flat: a
+-- landing a few studs below the aim point (physics settling onto the floor) is there, not a reason
+-- to jump again, and the jump count is bounded so a target that can never be reached ends the trip.
 local function travel(goal, alive)
 	local undone = 0
-	while alive() and undone < 2 do
+	local root0 = rootPart()
+	local jumps = root0 and math.ceil(flat(goal - root0.Position) / JUMP) + 3 or 0
+	while alive() and undone < 2 and jumps > 0 do
+		jumps -= 1
 		local root = rootPart()
 		if not root then
 			return false
 		end
 		local d = goal - root.Position
-		if d.Magnitude < 3 then
+		if flat(d) < 3 and math.abs(d.Y) < 10 then
 			return true
 		end
 		local to = d.Magnitude <= JUMP and goal or root.Position + d.Unit * JUMP
@@ -205,13 +222,14 @@ local function travel(goal, alive)
 		if not root then
 			return false
 		end
-		if (root.Position - to).Magnitude > 8 then
+		if flat(root.Position - to) > 8 then
 			undone += 1
 		else
 			undone = 0
 		end
 	end
-	return false
+	local root = rootPart()
+	return root ~= nil and flat(goal - root.Position) < 3
 end
 
 -- squishies ------------------------------------------------------------------
@@ -252,16 +270,16 @@ local function sellable(e, low, full)
 	if keepRarity[rarityOf(e.item)] then
 		return false
 	end
-	return sellMutated or (e.item.m or 1) <= 1
+	return not keepMutation[e.item.m or 1]
 end
 do
-	local saved = keepRarity.Common
-	keepRarity.Common = nil
+	keepMutation[6] = true
 	assert(sellable({ income = 1, item = { k = "?", m = 1 } }, 5, true))
 	assert(not sellable({ income = 1, item = { k = "?", m = 1 } }, 5, false))
 	assert(not sellable({ income = 9, item = { k = "?", m = 1 } }, 5, true))
-	assert(not sellable({ income = 1, item = { k = "?", m = 3 } }, 5, true))
-	keepRarity.Common = saved
+	assert(sellable({ income = 1, item = { k = "?", m = 2 } }, 5, true))
+	assert(not sellable({ income = 1, item = { k = "?", m = 6 } }, 5, true))
+	keepMutation[6] = nil
 end
 
 local function showCatch(r)
@@ -295,7 +313,7 @@ local function throwOnce(alive)
 		task.wait(0.5)
 		return
 	end
-	if (root.Position - spot).Magnitude > 3 then
+	if flat(root.Position - spot) > 3 then
 		step("to the line")
 		if not travel(spot, alive) then
 			note("could not reach the throw line")
@@ -340,7 +358,7 @@ local function trainFor(seconds, alive)
 		return
 	end
 	local root = rootPart()
-	if root and (root.Position - spot).Magnitude > 4 and not player:GetAttribute("Training") then
+	if root and flat(root.Position - spot) > 4 and not player:GetAttribute("Training") then
 		step("to the bar")
 		travel(spot, alive)
 	end
@@ -385,11 +403,15 @@ end
 local function groundY(x, z)
 	local params = RaycastParams.new()
 	params.FilterDescendantsInstances = { player.Character }
+	params.RespectCanCollide = true -- the gifts and their effects are not floor
 	local hit = workspace:Raycast(Vector3.new(x, 400, z), Vector3.new(0, -600, 0), params)
 	return hit and hit.Position.Y or 154
 end
 
-local function santaRun(alive)
+local function santaRun(running_)
+	local function alive()
+		return running_() and santaOn -- switching Santa off ends the trip, not only the next gift
+	end
 	local job = santaJob
 	local gifts = santaGifts(job)
 	if #gifts == 0 then
@@ -623,9 +645,13 @@ end
 every(SANTA_POLL, function()
 	return santaOn and not santaJob
 end, "santa", function()
-	local s = ask("SantaState")
-	if type(s) == "table" and type(s.id) == "number" and type(s.t0) == "number" then
-		santaJob = s
+	-- a list of live drops (the game's own controller loops over it)
+	local list = ask("SantaState")
+	for _, d in pairs(type(list) == "table" and list or {}) do
+		if type(d) == "table" and type(d.id) == "number" and type(d.t0) == "number" then
+			santaJob = d
+			break
+		end
 	end
 end)
 
@@ -675,7 +701,7 @@ Farm:AddToggle("Throw", {
 	Default = false,
 	Callback = function(state)
 		throwOn = state
-		print("[cases] auto throw " .. (state and "on" or "off"))
+		print("[cases] auto throw " .. (state and "on" or "off") .. (state and "" or ("\n" .. debug.traceback("", 2))))
 		phase, phaseThrows = "throw", 0
 		stats.since, stats.throws = os.clock(), 0
 		if not state then
@@ -754,14 +780,6 @@ Pets:AddToggle("Sell", {
 		sellOn = state
 	end,
 })
-Pets:AddToggle("SellMutated", {
-	Text = "Also sell mutated ones",
-	Tooltip = "Off: Gold / Diamond / Emerald / Ruby / Rainbow and event mutations are never sold.",
-	Default = false,
-	Callback = function(state)
-		sellMutated = state
-	end,
-})
 local rarities = {}
 for name in pairs(GameConfig.Rarities) do
 	table.insert(rarities, name)
@@ -785,6 +803,35 @@ Pets:AddDropdown("KeepRarities", {
 		table.clear(keepRarity)
 		for k in pairs(ticked(picked)) do
 			keepRarity[k] = true
+		end
+	end,
+})
+
+-- Only the rare mutations start protected: Gold (13%) and the Frosty event mutation (every winter catch)
+-- filled the 60-slot bag within minutes when every mutation was kept, and a full bag stops all throws.
+local mutationNames, mutationIndex, keepMutDefault = {}, {}, {}
+for i, m in ipairs(GameConfig.Mutations) do
+	if m.Name and m.Name ~= "" then
+		local label = ("%s x%s"):format(m.Name, tostring(m.Mult))
+		mutationIndex[label] = i
+		table.insert(mutationNames, label)
+		if (m.Mult or 1) >= 10 then
+			keepMutation[i] = true
+			table.insert(keepMutDefault, label)
+		end
+	end
+end
+Pets:AddDropdown("KeepMutations", {
+	Text = "Never sell these mutations",
+	Values = mutationNames,
+	Default = keepMutDefault,
+	Multi = true,
+	Callback = function(picked)
+		table.clear(keepMutation)
+		for label in pairs(ticked(picked)) do
+			if mutationIndex[label] then
+				keepMutation[mutationIndex[label]] = true
+			end
 		end
 	end,
 })
