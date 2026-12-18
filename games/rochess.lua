@@ -1,12 +1,13 @@
 --[[ RoChess -- shows the best moves as arrows and a ranked list (130878180532794)
 
      SHOW    : ranks the top moves for the position on the board. The game's own client engine answers
-               first (Chess.Bot, depth ~6 in a second), then the server engine the Analysis board uses
-               (Chess.VortexAnalyse, depth 17-19, ~3s a call) corrects the order and the scores.
+               first (Chess.Bot, depth ~6 in a second) while the server engine the Analysis board uses
+               (Chess.VortexAnalyse, depth 17-19, ~3s a call) works out the real order and scores.
                Scores are for the side to move: +1.00 = a pawn up.
      ARROWS  : green = best, blue = second, amber = third, grey = the rest.
      HINT    : only marks the square of the piece to move. "Reveal move" shows the rest for this turn.
      BLUNDER : after each of your moves in a bot game, the score before and after it and the better move.
+               Judged on win chance lost, so a slip in a won game isn't called a blunder.
                Stepping through a finished game grades the move that was played from the position shown.
      THREAT  : red arrow = what the other side would play if you passed, only when that costs you a pawn or more.
      LINE    : the next few expected moves (client engine, so less sure than the list).
@@ -39,7 +40,9 @@ local THREAT_MIN = 100 -- centipawns passing must cost you before it counts as a
 local LINE_PLIES = 4 -- moves in the expected line
 local LINE_TIME = 0.25 -- client search per move of it
 local AUTO_WAIT = 0.5 -- pause before auto-play moves, so the arrow can be seen
-local INACCURACY, MISTAKE, BLUNDER = 50, 100, 250 -- centipawns lost by a move
+local INACCURACY, MISTAKE, BLUNDER = 5, 10, 15 -- points of win chance (0-100) lost by a move
+local PREFETCH = 0.3 -- seconds on a position before the server is asked. Raise if stepping fast through a game lags
+local RETRY_WAIT = 0.5 -- pause before asking a busy server again
 local MATE = 30000 -- Bot.MATE: a mate scores this minus the plies to it
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -67,6 +70,13 @@ local function scoreText(v)
 	return math.abs(v) < 0.5 and "0.00" or ("%+.2f"):format(v / 100) -- or an even position reads "-0.00"
 end
 assert(scoreText(35) == "+0.35" and scoreText(MATE - 3) == "mate in 2" and scoreText(4 - MATE) == "mated in 2")
+
+-- 0-100. Moves are graded on this, not on pawns: +12 to +9 is still a won game, +1 to -2 is not
+local function winChance(v)
+	return 100 / (1 + math.exp(-0.00368208 * v)) -- lichess's curve
+end
+assert(winChance(0) == 50 and winChance(1200) - winChance(900) < INACCURACY)
+assert(winChance(100) - winChance(-200) >= BLUNDER and winChance(MATE) > 99.9)
 
 -- an engine reply (White's point of view) as a score for `side`. `after` = the reply is for the position
 -- one move later, so a mate we deliver is one move further away than it says.
@@ -207,23 +217,31 @@ end
 
 -- The server answers one question at a time per player and returns nil at once to any other (probed: 3 in
 -- parallel, 1 answered), so every call queues here, the ones left over from an old position included.
+-- Answers are kept for the session: stepping back, changing an option and grading a move then cost nothing.
 local asking = false
+local replies = {}
 local function askServer(fen, moves, seconds, cancelled)
 	local remote = Chess:FindFirstChild("VortexAnalyse")
 	if not remote then
 		return nil
 	end
-	while asking do
+	local key = table.concat({ tostring(fen), table.concat(moves, " "), seconds }, "|")
+	while asking and not replies[key] do
 		task.wait(0.05)
 	end
 	if cancelled() then
 		return nil
+	elseif replies[key] then
+		return replies[key]
 	end
 	asking = true -- nothing yields between the check above and this
 	local done, reply = false, nil
 	task.spawn(function()
 		local ok, res = pcall(remote.InvokeServer, remote, { startFen = fen, moves = moves, seconds = seconds })
 		reply, done = ok and type(res) == "table" and res or nil, true
+		if reply and (reply.best or reply.terminal) then
+			replies[key] = reply -- here, so an answer past the timeout still counts
+		end
 	end)
 	local untilT = os.clock() + SERVER_TIMEOUT
 	while not done and os.clock() < untilT do
@@ -239,7 +257,6 @@ local hintOnly, gradeOn, threatOn, lineOn, auto = false, true, true, true, false
 local revealed = false -- "Reveal move" was pressed for this position
 local threat, line, gradeText = nil, nil, nil
 local rev = 0 -- an option that changes the search bumps it, so the position is looked at again
-local lastRoot -- { key, v, uci }: the server's latest verdict on a position, reused when your move is graded
 local running = true
 local job = 0 -- a new position bumps it, which cancels the search in flight
 local shown, note, dirty = {}, "starting", true -- what the panel and the board should show
@@ -262,17 +279,14 @@ local function grade(s, ply, cancelled)
 	local before = table.move(s.ucis, 1, ply - 1, 1, {})
 	local after = table.move(s.ucis, 1, ply, 1, {})
 	local e = Bot.buildEngine(fen, before)
-	local side, key = e.side, rootKey(fen, before)
-	local root = lastRoot and lastRoot.key == key and lastRoot
-	if not root then
-		local reply = askServer(fen, before, SERVER_BEST, cancelled)
-		if cancelled() or not (reply and reply.best) then
-			return
-		end
-		root = { key = key, v = scoreFor(reply, side), uci = reply.best }
+	local side = e.side
+	local root = askServer(fen, before, SERVER_BEST, cancelled)
+	if cancelled() or not (root and root.best) then
+		return
 	end
-	local v = root.v
-	if uci ~= root.uci then
+	local rootV = scoreFor(root, side)
+	local v = rootV
+	if uci ~= root.best then
 		local reply = askServer(fen, after, SERVER_ALT, cancelled)
 		if cancelled() or not reply then
 			return
@@ -282,15 +296,15 @@ local function grade(s, ply, cancelled)
 			v = scoreFor(reply, side, true)
 		end
 	end
-	local cost = root.v - v
+	local cost = winChance(rootV) - winChance(v)
 	local word = cost >= BLUNDER and "BLUNDER"
 		or cost >= MISTAKE and "mistake"
 		or cost >= INACCURACY and "inaccuracy"
 		or "fine"
-	local text = ("%s: %s, %s -> %s"):format(san, word, scoreText(root.v), scoreText(v))
+	local text = ("%s: %s, %s -> %s"):format(san, word, scoreText(rootV), scoreText(v))
 	if cost >= INACCURACY then
-		local m = e:moveFromUci(root.uci)
-		text ..= ". Best was " .. (m and e:moveToSan(m) or root.uci)
+		local m = e:moveFromUci(root.best)
+		text ..= ". Best was " .. (m and e:moveToSan(m) or root.best)
 	end
 	gradeText, dirty = text, true
 	log("grade", text)
@@ -322,6 +336,8 @@ local function playBest(s, row, cancelled)
 end
 
 local function analyse(fen, moves, count, cancelled, onBest)
+	-- the server thinks while the client search runs; the askServer below picks its answer up
+	task.delay(PREFETCH, askServer, fen, moves, SERVER_BEST, cancelled)
 	local rows, side = searchLocal(fen, moves, count, LOCAL_TIME, cancelled, function(rows)
 		publish(rows, "quick look, depth " .. rows[1].depth)
 	end)
@@ -340,6 +356,7 @@ local function analyse(fen, moves, count, cancelled, onBest)
 	end
 	local best = askServer(fen, moves, SERVER_BEST, cancelled)
 	if not best and not cancelled() then
+		task.wait(RETRY_WAIT)
 		best = askServer(fen, moves, SERVER_BEST, cancelled) -- nil = the game's own Analysis board was asking
 	end
 	if cancelled() then
@@ -348,7 +365,6 @@ local function analyse(fen, moves, count, cancelled, onBest)
 		publish(rows, "server engine silent, depth " .. rows[1].depth)
 		return rows[1]
 	end
-	lastRoot = { key = rootKey(fen, moves), v = scoreFor(best, side), uci = best.best }
 	-- the server's pick leads, then the client's others, each re-scored by the server
 	local list = {}
 	for _, row in ipairs(rows) do
@@ -420,6 +436,7 @@ task.spawn(function()
 		if s ~= seen then
 			seen, plies = s, s and #s.ucis or 0
 			gradeText, dirty = nil, true
+			table.clear(replies)
 		elseif s and #s.ucis ~= plies then
 			for ply = plies + 1, #s.ucis do
 				if gradeOn and s.kind == "bot" and s.movers[ply] == s.myColor and not s.summonPly then
