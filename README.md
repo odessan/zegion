@@ -130,6 +130,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Tap Buttons                         | `77404766588393`  | `tap_buttons.lua`                      |
 | Tap Simulator                       | `72858262610964`  | `tap_simulator.lua`                    |
 | Root for Animals                    | `108126178486037` | `root_for_animals.lua`                 |
+| Throw a Case for Dumplings          | `107503891174296` | `throw_a_case_for_dumplings.lua`       |
 | Throw a Seed                        | `129081220403721` | `throw_a_seed.lua`                     |
 | Throw Brain for Zombies             | `75854363819554`  | `throw_brain_for_zombies.lua`          |
 | Throw Egg to Space                  | `128516664027669` | `throw_egg_to_space.lua`               |
