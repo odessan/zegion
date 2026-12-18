@@ -4,13 +4,18 @@
                first (Chess.Bot, depth ~6 in a second) while the server engine the Analysis board uses
                (Chess.VortexAnalyse, depth 17-19, ~3s a call) works out the real order and scores.
                Scores are for the side to move: +1.00 = a pawn up.
+               Each row: score, win chance, and what the other side answers. The status strip says how much
+               the choice matters: ONLY MOVE = everything else listed loses a lot.
+     IDEA    : pick a piece up and every square it can go to is colored by what the move costs you: green
+               fine, amber inaccuracy, orange mistake, red blunder. Client engine first, then the server
+               checks the three best squares. With Hint only on, it marks the bad squares and no others.
      ARROWS  : green = best, blue = second, amber = third, grey = the rest.
      HINT    : only marks the square of the piece to move. "Reveal move" shows the rest for this turn.
      BLUNDER : after each of your moves in a bot game, the score before and after it and the better move.
                Judged on win chance lost, so a slip in a won game isn't called a blunder.
                Stepping through a finished game grades the move that was played from the position shown.
      THREAT  : red arrow = what the other side would play if you passed, only when that costs you a pawn or more.
-     LINE    : the next few expected moves (client engine, so less sure than the list).
+     LINE    : the next few expected moves (the first reply is the server's, the rest the client engine's).
      AUTO    : plays the best move in bot games only. Bot games don't count for tasks (the game's Tasks page says so).
 
      Works in : any board with a position. If you have a color, only when it's your move (live or
@@ -26,7 +31,7 @@
 -- config ---------------------------------------------------------------------
 local LOCAL_TIME = 1 -- seconds of client search before the server is asked. Raise if the first list is often wrong
 local LOCAL_DEPTH = 12 -- cap for that search, reached only in bare endgames
-local SERVER_BEST = 1 -- seconds of server search for the best move
+local SERVER_BEST = 1.6 -- seconds of server search for the best move (the most the game's own Analysis board asks for)
 local SERVER_ALT = 0.2 -- and for each other listed move (still depth ~17)
 local SERVER_TIMEOUT = 8 -- a server answer later than this is given up on, the client list stays
 local POLL = 0.15 -- how often the board is checked for a new position
@@ -35,6 +40,10 @@ local SHOW_DEFAULT = 3
 local COLORS = { Color3.fromRGB(70, 200, 90), Color3.fromRGB(70, 140, 240), Color3.fromRGB(240, 170, 50) }
 local COLOR_REST = Color3.fromRGB(150, 150, 150)
 local COLOR_THREAT = Color3.fromRGB(230, 60, 60)
+local COLOR_MISTAKE = Color3.fromRGB(235, 120, 40)
+local IDEA_TIME = 1 -- seconds of client search over the moves of the piece you picked up
+local IDEA_CHECK = 3 -- how many of those moves the server checks, best first, ~3s each
+local IDEA_TEXT = 8 -- how many of them the panel names (the board colors all)
 local THREAT_TIME = 0.4 -- seconds of client search for the threat
 local THREAT_MIN = 100 -- centipawns passing must cost you before it counts as a threat. Lower = more red arrows
 local LINE_PLIES = 4 -- moves in the expected line
@@ -77,6 +86,38 @@ local function winChance(v)
 end
 assert(winChance(0) == 50 and winChance(1200) - winChance(900) < INACCURACY)
 assert(winChance(100) - winChance(-200) >= BLUNDER and winChance(MATE) > 99.9)
+
+local function judge(cost)
+	if cost >= BLUNDER then
+		return "BLUNDER", COLOR_THREAT
+	elseif cost >= MISTAKE then
+		return "mistake", COLOR_MISTAKE
+	elseif cost >= INACCURACY then
+		return "inaccuracy", COLORS[3]
+	end
+	return "fine", COLORS[1]
+end
+assert(judge(BLUNDER) == "BLUNDER" and judge(0) == "fine")
+
+-- how much the choice matters, from a ranked list
+local function verdict(rows)
+	if not rows[2] then
+		return "done"
+	end
+	local gap = winChance(rows[1].v) - winChance(rows[2].v)
+	if gap >= BLUNDER then
+		return ("ONLY MOVE: %s, next best loses %d%%"):format(rows[1].san, gap)
+	elseif gap >= INACCURACY then
+		return "clear best: " .. rows[1].san
+	end
+	local equal = 0
+	for _, row in ipairs(rows) do
+		equal += winChance(rows[1].v) - winChance(row.v) < INACCURACY and 1 or 0
+	end
+	return ("top %d are about equal"):format(equal)
+end
+assert(verdict({ { v = 0, san = "a" }, { v = -300, san = "b" } }):find("ONLY MOVE", 1, true))
+assert(verdict({ { v = 20 }, { v = 10 }, { v = -400 } }) == "top 2 are about equal")
 
 -- an engine reply (White's point of view) as a score for `side`. `after` = the reply is for the position
 -- one move later, so a mate we deliver is one move further away than it says.
@@ -143,7 +184,8 @@ end
 -- engines --------------------------------------------------------------------
 -- Top `want` moves by iterative deepening. Bot.analyse only returns one move, so this runs the same search
 -- object over the root moves itself; moves that can't reach the top `want` fail low and cost little.
-local function searchLocal(fen, moves, want, seconds, cancelled, publish)
+-- `keep(uci)` limits it to some of the root moves.
+local function searchLocal(fen, moves, want, seconds, cancelled, publish, keep)
 	local e = Bot.buildEngine(fen, moves)
 	if e:status() ~= "ongoing" then
 		return nil
@@ -155,7 +197,10 @@ local function searchLocal(fen, moves, want, seconds, cancelled, publish)
 	search.deadline = search.sliceStart + seconds
 	local rows = {}
 	for _, m in ipairs(e:legalMoves()) do
-		rows[#rows + 1] = { move = m, uci = e:moveToUci(m), san = e:moveToSan(m), v = 0, depth = 0 }
+		local uci = e:moveToUci(m)
+		if not keep or keep(uci) then
+			rows[#rows + 1] = { move = m, uci = uci, san = e:moveToSan(m), v = 0, depth = 0 }
+		end
 	end
 	for depth = 1, LOCAL_DEPTH do
 		local top, found = {}, {}
@@ -200,11 +245,15 @@ local function findThreat(fen, moves, bestV, cancelled)
 	return nil
 end
 
--- `first` and the replies after it, as "Nf3 Nc6 Bb5 a6"
+-- `first` and the replies after it, as "Nf3 Nc6 Bb5 a6". first.reply (from the server) is used when known
 local function findLine(fen, moves, first, cancelled)
 	local after, sans = table.clone(moves), { first.san }
 	after[#after + 1] = first.uci
-	for _ = 2, LINE_PLIES do
+	if first.reply then
+		sans[2] = first.reply
+		after[#after + 1] = first.replyUci
+	end
+	for _ = #sans + 1, LINE_PLIES do
 		local rows = searchLocal(fen, after, 1, LINE_TIME, cancelled)
 		if not rows or cancelled() then
 			break
@@ -251,11 +300,35 @@ local function askServer(fen, moves, seconds, cancelled)
 	return reply
 end
 
+-- the server's score for `side` after it plays `uci`, the raw answer, and the move it was asked after
+local function scoreAfter(fen, moves, uci, side, cancelled)
+	local after = table.clone(moves)
+	after[#after + 1] = uci
+	local reply = askServer(fen, after, SERVER_ALT, cancelled)
+	if cancelled() or not (reply and (reply.best or reply.terminal)) then
+		return nil
+	elseif reply.terminal then
+		return reply.terminal == "checkmate" and MATE - 1 or 0, reply, after
+	end
+	return scoreFor(reply, side, true), reply, after
+end
+
+-- fills in what the other side answers to `row`
+local function setReply(row, fen, after, reply)
+	if reply.best then
+		local e = Bot.buildEngine(fen, after)
+		local m = e:moveFromUci(reply.best)
+		row.reply, row.replyUci = m and e:moveToSan(m) or nil, m and reply.best or nil
+	end
+end
+
 -- worker ---------------------------------------------------------------------
 local on, arrows, want = true, true, SHOW_DEFAULT
 local hintOnly, gradeOn, threatOn, lineOn, auto = false, true, true, true, false
 local revealed = false -- "Reveal move" was pressed for this position
 local threat, line, gradeText = nil, nil, nil
+local ideaOn, idea, ideaJob = true, nil, 0 -- idea = { rows, text } for the piece in your hand
+local quickBest -- uci of the client engine's pick, set once its search is over
 local rev = 0 -- an option that changes the search bumps it, so the position is looked at again
 local running = true
 local job = 0 -- a new position bumps it, which cancels the search in flight
@@ -277,7 +350,6 @@ end
 local function grade(s, ply, cancelled)
 	local uci, san, fen = s.ucis[ply], s.sans[ply], s.startFen
 	local before = table.move(s.ucis, 1, ply - 1, 1, {})
-	local after = table.move(s.ucis, 1, ply, 1, {})
 	local e = Bot.buildEngine(fen, before)
 	local side = e.side
 	local root = askServer(fen, before, SERVER_BEST, cancelled)
@@ -287,21 +359,14 @@ local function grade(s, ply, cancelled)
 	local rootV = scoreFor(root, side)
 	local v = rootV
 	if uci ~= root.best then
-		local reply = askServer(fen, after, SERVER_ALT, cancelled)
-		if cancelled() or not reply then
+		local found = scoreAfter(fen, before, uci, side, cancelled)
+		if not found then
 			return
-		elseif reply.terminal then
-			v = reply.terminal == "checkmate" and MATE - 1 or 0
-		else
-			v = scoreFor(reply, side, true)
 		end
+		v = found
 	end
 	local cost = winChance(rootV) - winChance(v)
-	local word = cost >= BLUNDER and "BLUNDER"
-		or cost >= MISTAKE and "mistake"
-		or cost >= INACCURACY and "inaccuracy"
-		or "fine"
-	local text = ("%s: %s, %s -> %s"):format(san, word, scoreText(rootV), scoreText(v))
+	local text = ("%s: %s, %s -> %s"):format(san, (judge(cost)), scoreText(rootV), scoreText(v))
 	if cost >= INACCURACY then
 		local m = e:moveFromUci(root.best)
 		text ..= ". Best was " .. (m and e:moveToSan(m) or root.best)
@@ -319,6 +384,55 @@ local function spawnGrade(s, ply)
 			warn("[rochess] grade threw: " .. tostring(err))
 		end
 	end)
+end
+
+-- what each move of the piece on `from` costs, before you play it
+local function rateIdea(fen, moves, from, best, cancelled)
+	local rows = {}
+	local function show(text)
+		table.sort(rows, function(a, b)
+			return a.cost < b.cost
+		end)
+		idea, dirty = { rows = table.clone(rows), text = text }, true
+	end
+	-- every move gets a full window (want = huge), and the best move is searched alongside as the yardstick
+	local _, side = searchLocal(fen, moves, math.huge, IDEA_TIME, cancelled, function(found)
+		if cancelled() then
+			return
+		end
+		table.clear(rows)
+		for _, row in ipairs(found) do
+			if row.uci:sub(1, 2) == from then
+				row.cost = winChance(found[1].v) - winChance(row.v)
+				rows[#rows + 1] = row
+			end
+		end
+		show("quick look")
+	end, function(uci)
+		return uci:sub(1, 2) == from or uci == best
+	end)
+	if cancelled() or not rows[1] then
+		return
+	end
+	local root = askServer(fen, moves, SERVER_BEST, cancelled)
+	if cancelled() or not (root and root.best) then
+		return
+	end
+	local rootV = scoreFor(root, side)
+	for i, row in ipairs(table.clone(rows)) do
+		if i > IDEA_CHECK then
+			break
+		end
+		local v = row.uci == root.best and rootV or scoreAfter(fen, moves, row.uci, side, cancelled)
+		if cancelled() then
+			return
+		elseif v then
+			row.cost, row.checked = math.max(0, winChance(rootV) - winChance(v)), true
+			show("checking")
+		end
+	end
+	show("* = checked by the server")
+	log("idea", from, rows[1] and rows[1].san or "-", rows[1] and ("%.1f"):format(rows[1].cost) or "")
 end
 
 local PROMO = { q = 5, r = 4, b = 3, n = 2 }
@@ -347,6 +461,7 @@ local function analyse(fen, moves, count, cancelled, onBest)
 		publish({}, "game over")
 		return
 	end
+	quickBest = rows[1].uci
 	if threatOn then
 		local found = findThreat(fen, moves, rows[1].v, cancelled)
 		if cancelled() then
@@ -382,18 +497,17 @@ local function analyse(fen, moves, count, cancelled, onBest)
 	publish(list, "checking the others")
 	for _, row in ipairs(table.clone(list)) do
 		if row.uci ~= best.best and math.abs(row.v) < MATE - 500 then
-			local after = table.clone(moves)
-			after[#after + 1] = row.uci
-			local reply = askServer(fen, after, SERVER_ALT, cancelled)
+			local v, reply, after = scoreAfter(fen, moves, row.uci, side, cancelled)
 			if cancelled() then
 				return
-			elseif reply and not reply.terminal and reply.best then
-				row.v, row.depth = scoreFor(reply, side, true), tonumber(reply.depth) or 0
+			elseif v then
+				row.v, row.depth = v, tonumber(reply.depth) or 0
+				setReply(row, fen, after, reply)
 			end
 		end
 	end
 	sortRows(list)
-	publish(list, "done")
+	publish(list, verdict(list))
 	log(("%s  %s  depth %d"):format(list[1].san, scoreText(list[1].v), list[1].depth))
 	return list[1]
 end
@@ -424,13 +538,27 @@ local function work(s, fen, moves, cancelled)
 		return
 	elseif playing then
 		playBest(s, first, cancelled)
-	elseif lineOn and first.uci ~= lineFrom then
-		showLine(first) -- scoring the others put a different move on top
+		return
+	end
+	-- last, because it costs another ~3s: what the server answers to the best move
+	if not first.reply then
+		local v, reply, after = scoreAfter(fen, moves, first.uci, Bot.buildEngine(fen, moves).side, cancelled)
+		if cancelled() then
+			return
+		elseif v then
+			setReply(first, fen, after, reply)
+			if shown[1] and shown[1].uci == first.uci then
+				shown[1].reply, dirty = first.reply, true
+			end
+		end
+	end
+	if lineOn and (first.reply or first.uci ~= lineFrom) then
+		showLine(first)
 	end
 end
 
 task.spawn(function()
-	local lastKey, seen, plies
+	local lastKey, seen, plies, lastIdea
 	while running do
 		local s = App.session
 		if s ~= seen then
@@ -455,7 +583,7 @@ task.spawn(function()
 		if key ~= lastKey then
 			lastKey = key
 			job += 1
-			threat, line, revealed = nil, nil, false
+			threat, line, revealed, quickBest = nil, nil, false, nil
 			publish({}, why or "thinking")
 			if not why then
 				local mine = job
@@ -471,16 +599,57 @@ task.spawn(function()
 				end)
 			end
 		end
+		-- the piece in your hand, once the client engine has a best move to compare with
+		local board = App.board
+		local held = ideaOn and not why and quickBest and board and not board.selectingPremove and board.selected
+		local ideaKey = held and job .. "|" .. held or nil
+		if ideaKey ~= lastIdea then
+			lastIdea = ideaKey
+			ideaJob += 1
+			idea, dirty = nil, true
+			if held then
+				local mine, best = ideaJob, quickBest
+				local function dropped()
+					return not running or ideaJob ~= mine or App.session ~= s or blocked(s) ~= nil
+				end
+				task.spawn(function()
+					local ok, err = pcall(rateIdea, fen, moves, Engine.index64ToAlg(held), best, dropped)
+					if not ok and not dropped() then
+						warn("[rochess] idea threw: " .. tostring(err))
+					end
+				end)
+			end
+		end
 		task.wait(POLL)
 	end
 end)
 
 -- board arrows ---------------------------------------------------------------
-local function drawArrows(rows, danger, hintRow)
+local IDEA_ID = "zegionIdea"
+local function drawIdea(board, rows)
+	local keep = {}
+	for _, row in ipairs(rows) do -- best first, so a promotion square keeps its best piece
+		local to = Engine.algToIndex64(row.uci:sub(3, 4))
+		local id = IDEA_ID .. to
+		if not keep[id] then
+			keep[id] = true
+			local _, color = judge(row.cost)
+			board:setTint(id, to, color, 0.35)
+		end
+	end
+	for id in table.clone(board.tints or {}) do
+		if tostring(id):sub(1, #IDEA_ID) == IDEA_ID and not keep[id] then
+			board:setTint(id, nil)
+		end
+	end
+end
+
+local function drawArrows(rows, danger, hintRow, ideaRows)
 	local board = App.board
 	if not board then
 		return
 	end
+	drawIdea(board, ideaRows or {})
 	board:setTint("zegion", hintRow and Engine.algToIndex64(hintRow.uci:sub(1, 2)) or nil, COLORS[1], 0.35)
 	if danger then
 		board:setArrow(
@@ -523,6 +692,7 @@ local lines = {}
 for i = 1, SHOW_MAX do
 	lines[i] = Moves:AddLabel("-", true)
 end
+local ideaLabel = Moves:AddLabel("Your idea: -", true)
 local lineLabel = Moves:AddLabel("Line: -", true)
 local threatLabel = Moves:AddLabel("Threat: -", true)
 local gradeLabel = Moves:AddLabel("Your move: -", true)
@@ -560,6 +730,14 @@ Opts:AddDropdown("Count", {
 	end,
 })
 
+Opts:AddToggle("Idea", {
+	Text = "Check my idea",
+	Tooltip = "Pick a piece up: green squares are fine, amber and orange lose some chances, red is a blunder",
+	Default = true,
+	Callback = function(state)
+		ideaOn = state
+	end,
+})
 Opts:AddToggle("Hint", {
 	Text = "Hint only",
 	Tooltip = "Marks which piece to move and hides where. Reveal move shows the rest",
@@ -587,7 +765,7 @@ Opts:AddToggle("Threat", {
 })
 Opts:AddToggle("Line", {
 	Text = "Expected line",
-	Tooltip = "The next few moves. From the weaker client engine, so less sure than the list",
+	Tooltip = "The next few moves. Past the first reply it's the weaker client engine, so less sure than the list",
 	Default = true,
 	Callback = function(state)
 		lineOn = state
@@ -612,19 +790,43 @@ local drain = RunService.Heartbeat:Connect(function()
 	dirty = false
 	local hiding = hintOnly and not revealed and shown[1] ~= nil
 	local rows = hiding and {} or shown
-	pcall(drawArrows, arrows and rows or {}, arrows and threat or nil, hiding and shown[1] or nil)
+	local ideaRows, ideaText = {}, {}
+	for _, row in ipairs(idea and idea.rows or {}) do
+		if not hiding or row.cost >= INACCURACY then -- a green square would give the hint away
+			ideaRows[#ideaRows + 1] = row
+			if #ideaText < IDEA_TEXT then
+				local loss = row.cost >= INACCURACY and (" -%d%%"):format(row.cost) or ""
+				ideaText[#ideaText + 1] = row.san .. " " .. judge(row.cost) .. loss .. (row.checked and "*" or "")
+			end
+		end
+	end
+	pcall(drawArrows, arrows and rows or {}, arrows and threat or nil, hiding and shown[1] or nil, ideaRows)
 	pcall(function()
 		for i, label in ipairs(lines) do
 			local row = rows[i]
-			label:SetText(row and ("%d. %s   %s   (depth %d)"):format(i, row.san, scoreText(row.v), row.depth) or "-")
+			label:SetText(
+				row
+						and ("%d. %s   %s   %d%%%s"):format(
+							i,
+							row.san,
+							scoreText(row.v),
+							winChance(row.v),
+							row.reply and "   then " .. row.reply or ""
+						)
+					or "-"
+			)
 		end
+		ideaLabel:SetText(
+			"Your idea: "
+				.. (idea and (#ideaText > 0 and table.concat(ideaText, ", ") or "nothing bad") .. " (" .. idea.text .. ")" or "-")
+		)
 		if hiding then
 			lines[1]:SetText("Move the piece on " .. shown[1].uci:sub(1, 2))
 		end
 		lineLabel:SetText("Line: " .. (not hiding and line or "-"))
 		threatLabel:SetText("Threat: " .. (threat and threat.san or "-"))
 		gradeLabel:SetText("Your move: " .. (gradeText or "-"))
-		Window:SetStatus({ { "Best", rows[1] and rows[1].san or "-" }, { "Now", note } })
+		Window:SetStatus({ { "Best", rows[1] and rows[1].san or "-" }, { "Now", hiding and "hint on" or note } }) -- the note can name the move
 	end)
 end)
 
