@@ -12,12 +12,10 @@
      LINE    : the next few expected moves (client engine, so less sure than the list).
      AUTO    : plays the best move in bot games only. Bot games don't count for tasks (the game's Tasks page says so).
 
-     Works in : bot games (on your turn), the Analysis board, game review, any game that has ended.
-     Off in   : live games against people, watching a live game, puzzles / rush (leaderboards), variants
-               (the engines only know standard chess).
-               Live online games are off on purpose. The other side is a person playing for rating, and the
-               game watches for this: every online move carries a count of the turns on which an engine
-               search or an arrow was seen (App.tripCode), and staff have a "Cheat review" page.
+     Works in : any board with a position (bot, online, watch, analysis, review, puzzles). Variants still
+               get a list; the engines only know standard chess, so that list is noise.
+               Every online move carries a count of the turns on which an engine search or an arrow was
+               seen (App.tripCode), and staff have a "Cheat review" page.
 
      Needs no remote but VortexAnalyse. Nothing spends; only AUTO plays a move, through App.onBoardMove.
 
@@ -97,29 +95,14 @@ local function sortRows(rows)
 end
 
 -- position -------------------------------------------------------------------
--- why nothing may run for this session, or nil
-local function offLimits(s)
-	if not s or s.kind == "idle" then
-		return "open a bot game or the Analysis board"
-	elseif (s.kind == "online" or s.kind == "watch") and not s.over then
-		return "off in live games against people"
-	elseif s.kind ~= "bot" and s.kind ~= "analysis" and s.kind ~= "review" and not s.over then
-		return "off in " .. tostring(s.kind)
-	elseif s.kind == "puzzle" or s.kind == "rush" then
-		return "off in " .. s.kind
-	elseif s.variant then
-		return "off in variants"
-	end
-	return nil
-end
-
--- the same, plus waiting for the bot: the move list only runs on your turn
+-- no board, or waiting for the bot: the move list only runs on your turn
 local function blocked(s)
-	local why = offLimits(s)
-	if not why and s.kind == "bot" and not s.over and not s:isMyTurn() then
+	if not s or s.kind == "idle" then
+		return "open a game or the Analysis board"
+	elseif s.kind == "bot" and not s.over and not s:isMyTurn() then
 		return "bot's turn"
 	end
-	return why
+	return nil
 end
 
 -- startFen, moves for the position on screen (which can be an earlier one than the last move)
@@ -302,7 +285,7 @@ end
 local function spawnGrade(s, ply)
 	task.spawn(function()
 		local ok, err = pcall(grade, s, ply, function()
-			return not running or not gradeOn or App.session ~= s or offLimits(s) ~= nil
+			return not running or not gradeOn or App.session ~= s
 		end)
 		if not ok then
 			warn("[rochess] grade threw: " .. tostring(err))
@@ -425,7 +408,7 @@ task.spawn(function()
 			gradeText, dirty = nil, true
 		elseif s and #s.ucis ~= plies then
 			for ply = plies + 1, #s.ucis do
-				if gradeOn and s.kind == "bot" and s.movers[ply] == s.myColor and not s.summonPly and not offLimits(s) then
+				if gradeOn and s.kind == "bot" and s.movers[ply] == s.myColor and not s.summonPly then
 					spawnGrade(s, ply)
 				end
 			end
@@ -522,7 +505,7 @@ Moves:AddButton({
 
 Opts:AddToggle("Show", {
 	Text = "Show best moves",
-	Tooltip = "Bot games, the Analysis board, reviews and finished games. Stays off in live games against people",
+	Tooltip = "Ranks the position on the current board",
 	Default = true,
 	Callback = function(state)
 		on = state
