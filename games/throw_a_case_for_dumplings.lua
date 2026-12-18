@@ -1,8 +1,10 @@
 --[[ Throw a Case for Dumplings -- perfect throws, training with the x2 tap, place best, sell weak, bars, cases, plot, claims, Santa gifts (107503891174296)
 
      THROW  : Throw(meter, cap, lucky) is the whole protocol, and the server takes the client's meter as
-              told: meter 1 is a PERFECT throw (2x power), anything above is clamped to 1, the cap argument
-              is the game's "lands in" slider and never raises power. One throw per ~2.6s (Throw.Cooldown
+              told: meter 1 is a PERFECT throw (2x power), anything above is clamped to 1. cap is the game's
+              "lands in" slider: it never raises power but does lower it, so
+              Squishy.powerForDistance(zone middle) lands in any zone you can already reach (aimed at
+              zones 5 / 8 / 11 / 13, 4 of 4 landed there, 2026-12-18); -1 = full power. One throw per ~2.6s (Throw.Cooldown
               2.5 + latency); sooner answers "Too fast!", so the loop asks again every THROW_RETRY.
               The server wants you on the throw line ("Stand on the throw line!" from the plot). 8 studs
               behind the line's centre is still accepted and the game's own aim mode does not start there
@@ -16,7 +18,9 @@
               The bubble's badge (x1 / x1.2 / x1.5 / x2 / x3, weights 50/25/14/8/3) is the server's own
               BonusMult attribute, re-rolled every ~4s; the server pays ONE bonus per roll, PerRep x
               BonusMult (+19K at x1, +22.8K at x1.2, +28.5K at x1.5, probed 2026-12-18). Waiting for a high
-              roll only forfeits the low ones, so tapping every beat is already the maximum.
+              roll only forfeits the low ones, so tapping every beat is already the maximum. The bubble
+              on screen is popped too, through the game's own TrainController.TapBonus, and the tap runs
+              whenever you are training, Auto train on or not.
               Training holds you at the bar with an AlignPosition, so the script calls the game's own
               TrainController.Stop() before every move away (a teleport without it is pulled back).
      BOTH   : Throw + Train on together take turns: "Throws per turn" throws, then "Train seconds".
@@ -37,6 +41,21 @@
               judged flat: aiming 3 studs over the first raycast hit and requiring 3 studs in 3D made
               the trip re-jump in place forever after the last gift, and throwing waited behind it.
 
+     ICE    : the Winter event (the code still calls it Cupid / hearts). A Blizzard runs 5 min of every 30
+              (CupidEvent.now(), same clock on every server) and freezes 6 zones, always including 18. A
+              throw landing in a frozen zone comes out frozen 25% of the time (reply.cupid), and only a FROZEN
+              catch rolls for that zone's ONE Ice Block (25% in zones 1-7, 12% 8-12, 6% 13-17, 2.5% in 18,
+              certain on the 4th / 8th / 16th / 40th). Live 17:00 Blizzard: zones 4, 5, 7, 8 in 61 throws,
+              zone 8 alone took 46 (its 8th frozen catch). So during a Blizzard the script aims every
+              throw at the lowest frozen zone still missing a block, then PlaceHearts from the line.
+              Progress is State.Cupid: Hand, Placed, Pity by zone. 18 placed = Ice King.
+
+     INDEX  : Squishy.slotChances(zone, case, how far into the zone) is the game's own odds table: each third
+              of a zone opens two more slots and the best case lands on the top two (18% / 82%). The script
+              scans every reachable spot and aims at the best total odds of a missing dumpling. With a high
+              case the first one or two slots of older zones are ~0% (Case 26: 0.18% / 0.00009%) and no
+              remote picks an older case, so those are skipped (INDEX_MIN_ODDS).
+
      Movement (measured 2026-12-18): a direct teleport of ~85 studs held (plot -> throw line); the hop
      ladder held to 40 and ran out of floor, not into a revert. Trips here are all under ~150 studs and go
      in JUMP-sized teleports.
@@ -47,8 +66,7 @@
        Rep from 63 studs off the bar                    no Power
        BuyCrate skipping a tier                         false, no charge
      Not wired: StealDNA (Robux products only), Dice / lucky packs / bar skips / starter pack (Robux),
-       PlaceHearts (Cupid event, not the active event: ActiveEvent = Winter), group reward (needs the group
-       joined), Gift, AdminRun, ClaimTier (one tier; ClaimTiers takes them all), Place / Hold (hand
+       group reward (needs the group joined), Gift, AdminRun, ClaimTier (one tier; ClaimTiers takes them all), Place / Hold (hand
        placing; PlaceBest does it).
 
      RightControl opens / closes the panel (so does the Zegion logo).
@@ -67,6 +85,8 @@ local SELL_GAP = 0.25 -- between single sells
 local BUY_EVERY = 1
 local CLAIM_EVERY = 30
 local SANTA_POLL = 5
+local INDEX_MIN_ODDS = 5 -- % per throw; a missing dumpling below this is skipped as out of reach
+local PLACE_RETRY = 10-- after the Winter Incubator refuses your Ice Blocks, before asking again
 local STUCK_AFTER = 30
 
 local Players = game:GetService("Players")
@@ -90,6 +110,7 @@ local State = require(Shared.Client.State)
 local Squishy = require(Shared.Lib.Squishy)
 local GameConfig = require(Shared.Configs.GameConfig)
 local SantaDrop = require(Shared.Configs.SantaDrop)
+local CupidEvent = require(Shared.Lib.CupidEvent) -- the live event's clock, Winter included
 local Registry = require(Shared.Lib.ClientRegistry)
 
 local okNotify, Notify = pcall(require, Shared.Client.Notify)
@@ -100,7 +121,7 @@ end
 local running = true
 local conns = {}
 local throwOn, trainOn, tapOn, luckyOn, toastOn = false, false, true, false, true
-local placeOn, sellOn = false, false
+local placeOn, sellOn, iceOn, indexOn = false, false, false, false
 local barOn, caseOn, plotOn, claimOn, santaOn = false, false, false, false, false
 local keepRarity, keepMutation = {}, {} -- keepMutation is keyed by the item's m (1 = none)
 local THROWS_PER_TURN, TRAIN_SECONDS = 15, 45
@@ -165,7 +186,7 @@ local function barSpot()
 	local plots = g and g:FindFirstChild("Plots")
 	local plot = plots and plots:FindFirstChild("Plot" .. tostring(player:GetAttribute("Plot")))
 	local pad = plot and plot:FindFirstChild("PullBar") and plot.PullBar:FindFirstChild("BarPad")
-	return pad and pad.Position + Vector3.new(0, LIFT - 1, 0)
+	return pad and pad.Position + Vector3.new(0, LIFT - 1, 0), pad
 end
 
 local function controller(name)
@@ -179,10 +200,11 @@ local function leaveBar()
 		local tr = controller("TrainController")
 		if tr then
 			pcall(tr.Stop)
-		else
-			pcall(Net.FireServer, Net, "TrainStop")
 		end
 		task.wait(0.2)
+		if player:GetAttribute("Training") then
+			pcall(Net.FireServer, Net, "TrainStop") -- Stop says nothing when only the server was training
+		end
 	end
 end
 
@@ -299,7 +321,8 @@ end
 -- farm -----------------------------------------------------------------------
 local lastThrow = 0
 
-local function throwOnce(alive)
+-- cap limits the throw's power so it lands in a nearer zone; nil throws at full power
+local function throwOnce(alive, cap)
 	leaveBar()
 	local spot = lineSpot()
 	if not spot then
@@ -328,13 +351,13 @@ local function throwOnce(alive)
 	step("throw")
 	while alive() do
 		local lucky = luckyOn and (tonumber(player:GetAttribute("LuckyThrows")) or 0) > 0
-		local r = ask("Throw", 1, -1, lucky)
+		local r = ask("Throw", 1, cap or -1, lucky and not cap)
 		if type(r) == "table" and r.ok then
 			lastThrow = os.clock()
 			stats.throws += 1
 			showCatch(r)
 			note(("threw %s (power %s)"):format(r.dist and math.floor(r.dist) .. " studs" or "?", short(r.power)))
-			return
+			return r
 		end
 		local err = type(r) == "table" and tostring(r.err) or "no reply"
 		if err ~= "Too fast!" then
@@ -343,14 +366,15 @@ local function throwOnce(alive)
 				warn("[cases] throw refused: " .. err)
 			end
 			task.wait(err:find("Backpack") and 3 or 1)
-			return
+			return nil
 		end
 		task.wait(THROW_RETRY)
 	end
+	return nil
 end
 
 local function trainFor(seconds, alive)
-	local spot = barSpot()
+	local spot, pad = barSpot()
 	if not spot then
 		step("no bar")
 		note("cannot find your bar")
@@ -358,18 +382,18 @@ local function trainFor(seconds, alive)
 		return
 	end
 	local root = rootPart()
-	if root and flat(root.Position - spot) > 4 and not player:GetAttribute("Training") then
+	if root and flat(root.Position - spot) > 4 and not get("Training") then
 		step("to the bar")
 		travel(spot, alive)
 	end
 	step("train")
 	local p0, t0 = tonumber(player:GetAttribute("Power")) or 0, os.clock()
 	while alive() and os.clock() - t0 < seconds do
-		if not player:GetAttribute("Training") then
-			pcall(Net.FireServer, Net, "TrainStart") -- the pad's touch normally sends it
-		end
-		if tapOn then
-			pcall(Net.FireServer, Net, "Rep", true)
+		-- Begin is what a step onto the pad calls. A bare TrainStart trains on the server only: the
+		-- client never enters training, so it spawns no bubbles and sends no reps of its own.
+		local tr = not get("Training") and controller("TrainController")
+		if tr then
+			pcall(tr.Begin, pad)
 		end
 		local gained = (tonumber(player:GetAttribute("Power")) or 0) - p0
 		note(("training +%s Power (%.1f/s)"):format(short(gained), gained / math.max(os.clock() - t0, 0.1)))
@@ -441,6 +465,157 @@ local function santaRun(running_)
 	return true
 end
 
+-- ice blocks: one per zone, caught only while that zone is frozen
+local function ice()
+	local c = get("Cupid")
+	c = type(c) == "table" and c or {}
+	local hand, placed = c.Hand or {}, c.Placed or {}
+	return hand, placed, function(z)
+		return hand[z] or hand[tostring(z)] or placed[z] or placed[tostring(z)]
+	end
+end
+
+-- lowest zone that is wanted and within reach; the low ones have the best odds
+local function pickZone(zones, owned, reach)
+	local best
+	for _, z in pairs(zones) do
+		if z <= reach and not owned(z) and (not best or z < best) then
+			best = z
+		end
+	end
+	return best
+end
+do
+	local has = function(z)
+		return z == 4
+	end
+	assert(pickZone({ 4, 8, 5, 18 }, has, 13) == 5)
+	assert(pickZone({ 4, 18 }, has, 13) == nil)
+end
+
+local function iceZone()
+	local now = iceOn and CupidEvent.now()
+	if not (now and now.active) then
+		return nil
+	end
+	local _, _, owned = ice()
+	local _, reach = Squishy.throwDistance(tonumber(player:GetAttribute("Power")) or 0, 1)
+	return pickZone(now.zones, owned, reach), now
+end
+
+local placeAfter = 0
+local function placeIce(alive)
+	step("place ice blocks")
+	local r = ask("PlaceHearts")
+	if not (type(r) == "table" and r.ok) then
+		-- never refused for distance so far; the pad is the fallback if it is
+		local pad = game_() and game_():FindFirstChild("WinterStand") and game_().WinterStand:FindFirstChild("WinterPad")
+		if pad then
+			leaveBar()
+			travel(pad.Position + Vector3.new(0, LIFT - 1, 0), alive)
+			r = ask("PlaceHearts")
+		end
+	end
+	if type(r) == "table" and r.ok then
+		print(("[cases] placed %s ice block(s)"):format(tostring(r.moved)))
+		for _, text in pairs(r.rewards or {}) do
+			print("[cases] ice reward: " .. tostring(text))
+		end
+	else
+		placeAfter = os.clock() + PLACE_RETRY
+		warn("[cases] ice blocks refused: " .. (type(r) == "table" and tostring(r.err) or tostring(r)))
+	end
+end
+
+-- true when it used the turn
+local function iceRun()
+	local function alive()
+		return running and iceOn
+	end
+	if next((ice())) ~= nil and os.clock() >= placeAfter then
+		placeIce(alive)
+		return true
+	end
+	local z = iceZone()
+	if not z then
+		return false
+	end
+	local zone = GameConfig.Zones[z]
+	local r = throwOnce(alive, math.ceil(Squishy.powerForDistance(zone.Start + zone.Length * 0.5)))
+	if r then
+		if r.cupid then
+			task.wait(0.3) -- the block reaches State.Cupid with the next state push
+		end
+		-- r.cupid is only "this one is frozen"; the block itself shows up in Hand
+		local got = r.cupid and next((ice())) ~= nil
+		local what = got and "ICE BLOCK" or r.cupid and "frozen, no block" or "not frozen"
+		print(("[cases] ice throw at zone %d landed in %s: %s"):format(z, tostring(r.zone), what))
+		note(("ice: zone %d, %s"):format(z, what))
+	end
+	return true
+end
+
+-- index: the landing spot with the best total odds of something not in the index yet
+local indexNote = "-"
+local function indexTarget()
+	local index, crate = get("Index") or {}, get("Crate")
+	local farthest = Squishy.throwDistance(tonumber(player:GetAttribute("Power")) or 0, 1)
+	local bestOdds, bestDist, bestZone, easy, hard = 0, nil, nil, 0, 0
+	for z, list in ipairs(GameConfig.ZoneSquishies) do
+		local zone, top = GameConfig.Zones[z], {}
+		for f = 0.02, 0.98, 0.04 do
+			local dist = zone.Start + zone.Length * f
+			if dist > farthest then
+				break
+			end
+			local sum = 0
+			for i, chance in ipairs(Squishy.slotChances(z, crate, f)) do
+				if not index[list[i]] then
+					top[i] = math.max(top[i] or 0, chance)
+					if chance >= INDEX_MIN_ODDS then
+						sum += chance
+					end
+				end
+			end
+			if sum > bestOdds then
+				bestOdds, bestDist, bestZone = sum, dist, z
+			end
+		end
+		for i, k in ipairs(list) do
+			if not index[k] then
+				if (top[i] or 0) >= INDEX_MIN_ODDS then
+					easy += 1
+				else
+					hard += 1
+				end
+			end
+		end
+	end
+	indexNote = ("%d to catch, %d out of reach"):format(easy, hard)
+	return bestDist, bestZone, bestOdds
+end
+
+-- true when it used the turn
+local function indexRun()
+	local dist, z, odds = indexTarget()
+	if not dist then
+		return false
+	end
+	-- a perfect throw adds MeterStuds on top of what the power gives
+	local cap = math.ceil(Squishy.powerForDistance(dist - GameConfig.Throw.MeterStuds))
+	local r = throwOnce(function()
+		return running and indexOn
+	end, cap)
+	if r then
+		note(("index: zone %d, %.0f%% odds, %s"):format(z, odds, r.isNew and "NEW!" or "not new"))
+		if r.isNew then
+			print(("[cases] index: new %s (zone %s, aimed %d at %.0f%%)"):format(tostring(r.k), tostring(r.zone), z, odds))
+			ask("ClaimIndexAll")
+		end
+	end
+	return true
+end
+
 local phase, phaseAt, phaseThrows = "throw", os.clock(), 0
 
 task.spawn(function()
@@ -450,6 +625,12 @@ task.spawn(function()
 		end
 		local ok, err = pcall(function()
 			if santaOn and santaJob and santaRun(alive) then
+				return
+			end
+			if iceOn and iceRun() then
+				return
+			end
+			if indexOn and indexRun() then
 				return
 			end
 			local mode = (throwOn and trainOn) and "both" or throwOn and "throw" or trainOn and "train" or nil
@@ -472,7 +653,9 @@ task.spawn(function()
 						phase, phaseAt = "train", os.clock()
 					end
 				else
-					trainFor(math.max(TRAIN_SECONDS - (os.clock() - phaseAt), 0), both)
+					trainFor(math.max(TRAIN_SECONDS - (os.clock() - phaseAt), 0), function()
+						return both() and not iceZone() -- a Blizzard does not wait for the turn to end
+					end)
 					if os.clock() - phaseAt >= TRAIN_SECONDS then
 						phase, phaseThrows = "throw", 0
 					end
@@ -504,6 +687,18 @@ local function every(seconds, isOn, name, fn)
 		end
 	end)
 end
+
+-- the power-up bubble: popped the way a click does, plus the bare rep for rolls with no bubble up
+every(TAP_GAP, function()
+	return tapOn and player:GetAttribute("Training") == true
+end, "tap", function()
+	local bubble, tr = get("TrainBonus"), controller("TrainController")
+	if bubble and not bubble.Popped and tr then
+		tr.TapBonus(bubble.Id)
+	else
+		Net:FireServer("Rep", true)
+	end
+end)
 
 local lastPlace = 0
 every(PLACE_EVERY, function()
@@ -721,8 +916,8 @@ Farm:AddToggle("Train", {
 	end,
 })
 Farm:AddToggle("Tap", {
-	Text = "x2 tap while training",
-	Tooltip = "Sends the x2 bubble's rep every 0.5s while training: about +20% Power.",
+	Text = "Press the power-up bubble",
+	Tooltip = "Pops the x1 - x3 bubble whenever you are training, even with Auto train off.",
 	Default = true,
 	Callback = function(state)
 		tapOn = state
@@ -880,6 +1075,46 @@ Free:AddToggle("Santa", {
 	end,
 })
 
+Free:AddToggle("Ice", {
+	Text = "Collect Ice Blocks",
+	Tooltip = "During a Blizzard (5 min of every 30), aims throws at frozen zones you still need and places the blocks. Goes before Throw and Train. Keep Auto sell on, or the bag fills up.",
+	Default = false,
+	Callback = function(state)
+		iceOn = state
+	end,
+})
+
+Free:AddToggle("Index", {
+	Text = "Complete the index",
+	Tooltip = "Aims throws at the spot most likely to catch a dumpling you have never had, and claims each new one. Goes before Throw and Train until none are left in reach. Keep Auto sell on, or the bag fills up.",
+	Default = false,
+	Callback = function(state)
+		indexOn = state
+	end,
+})
+
+local function iceNote()
+	local hand, placed = ice()
+	local e = CupidEvent.now()
+	local have = CupidEvent.count(hand) + CupidEvent.count(placed)
+	local when = "over"
+	if e.active then
+		when = ("BLIZZARD %d:%02d"):format(e.left // 60, e.left % 60)
+	elseif e.nextIn < math.huge then
+		when = ("next %d:%02d"):format(e.nextIn // 60, e.nextIn % 60)
+	end
+	return ("%d/%d, %s"):format(have, CupidEvent.Total, when)
+end
+
+-- Worked out here, not in the Heartbeat below: calling the game's own module there made every later
+-- SetStatus fail silently, and the strip froze on its first text.
+local iceText = "-"
+every(0.5, function()
+	return iceOn
+end, "ice status", function()
+	iceText = iceNote()
+end)
+
 local nowNote, nextNote, nextStrip = "idle", "-", 0
 table.insert(conns, RunService.Heartbeat:Connect(function()
 	if pending.now then
@@ -903,6 +1138,8 @@ table.insert(conns, RunService.Heartbeat:Connect(function()
 		{ "Best", stats.best > 0 and ("%s $%s/s"):format(stats.bestName, short(stats.best)) or "-" },
 		{ "Sold", stats.sold > 0 and ("%d, $%s"):format(stats.sold, short(stats.soldCash)) or "-" },
 		{ "Gifts", stats.gifts > 0 and tostring(stats.gifts) or "-" },
+		{ "Ice", iceOn and iceText or "-" },
+		{ "Index", indexOn and indexNote or "-" },
 		{ "Next buy", (barOn or caseOn or plotOn) and nextNote or "-" },
 		{ "Now", nowNote },
 	})
@@ -929,6 +1166,7 @@ local function stopAll()
 		return
 	end
 	running = false
+	iceOn, indexOn = false, false
 	throwOn, trainOn, placeOn, sellOn, barOn, caseOn, plotOn, claimOn, santaOn = false, false, false, false, false, false, false, false, false
 	task.spawn(leaveBar)
 	for _, c in ipairs(conns) do
