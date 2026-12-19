@@ -6,6 +6,9 @@
                Scores are for the side to move: +1.00 = a pawn up.
                Each row: score, win chance, and what the other side answers. The status strip says how much
                the choice matters: ONLY MOVE = everything else listed loses a lot.
+     WHY     : the reasons behind the green arrow (fork, wins a piece, stops a threat, castling...) and what is
+               wrong with the runner-up, even when one arrow is shown. Read off the board, so a deep plan
+               shows up as "quiet move". With Hint only on it gives a clue without naming the move.
      IDEA    : pick a piece up and every square it can go to is colored by what the move costs you: green
                fine, amber inaccuracy, orange mistake, red blunder. Client engine first, then the server
                checks the three best squares. With Hint only on, it marks the bad squares and no others.
@@ -43,6 +46,7 @@ local COLOR_THREAT = Color3.fromRGB(230, 60, 60)
 local COLOR_MISTAKE = Color3.fromRGB(235, 120, 40)
 local IDEA_TIME = 1 -- seconds of client search over the moves of the piece you picked up
 local IDEA_CHECK = 3 -- how many of those moves the server checks, best first, ~3s each
+local WHY_MAX = 3 -- reasons given for the best move, strongest first
 local IDEA_TEXT = 8 -- how many of them the panel names (the board colors all)
 local THREAT_TIME = 0.4 -- seconds of client search for the threat
 local THREAT_MIN = 100 -- centipawns passing must cost you before it counts as a threat. Lower = more red arrows
@@ -322,12 +326,205 @@ local function setReply(row, fen, after, reply)
 	end
 end
 
+-- why ------------------------------------------------------------------------
+-- The engines say which move, never why. These are facts read off the board around the move, strongest first;
+-- nothing here is guessed, and when no fact stands out it says so.
+local PIECES = { "pawn", "knight", "bishop", "rook", "queen", "king" }
+local WORTH = { 1, 3, 3, 5, 9, 100 }
+local DIAGONAL, STRAIGHT = { -11, -9, 9, 11 }, { -10, -1, 1, 10 } -- steps on Engine's 10-wide board
+local STEPS = { -- [piece] = the directions it attacks in; pawns are handled apart
+	[2] = { { -21, -19, -12, -8, 8, 12, 19, 21 } },
+	[3] = { DIAGONAL },
+	[4] = { STRAIGHT },
+	[5] = { DIAGONAL, STRAIGHT },
+	[6] = { DIAGONAL, STRAIGHT },
+}
+
+-- squares of the enemy pieces that the piece on `sq` attacks, as a set
+local function attackedFrom(board, sq)
+	local piece, side = math.abs(board[sq]), board[sq] > 0 and 1 or -1
+	local hits = {}
+	local function look(step, far)
+		local at = sq + step
+		while far and board[at] == 0 do
+			at += step
+		end
+		local v = board[at]
+		if v and v * side < 0 and math.abs(v) <= 6 then -- past 6 is the board's edge marker
+			hits[at] = true
+		end
+	end
+	if piece == 1 then
+		look(9 * side, false)
+		look(11 * side, false)
+	else
+		for _, steps in ipairs(STEPS[piece]) do
+			for _, step in ipairs(steps) do
+				look(step, piece >= 3 and piece <= 5)
+			end
+		end
+	end
+	return hits
+end
+
+-- is the piece on `sq` there to be won: attacked with no defender, or attacked by something cheaper
+local function inDanger(e, sq)
+	local v = e.board[sq]
+	local side = v > 0 and 1 or -1
+	if not e:isAttacked(sq, -side) then
+		return false
+	elseif not e:isAttacked(sq, side) then
+		return true
+	end
+	for i = 1, 64 do
+		local from = Engine.algToSq(Engine.index64ToAlg(i))
+		local by = e.board[from]
+		if by * side < 0 and WORTH[math.abs(by)] < WORTH[math.abs(v)] and attackedFrom(e.board, from)[sq] then
+			return true
+		end
+	end
+	return false
+end
+
+-- pawns on the file of `sq`: mine, theirs. `ahead` also looks at the files beside it, past `sq` only
+local function pawnsNear(board, sq: number, side: number, ahead: boolean?)
+	local mine, theirs = 0, 0
+	local file, rank = (sq - 22) % 10, (sq - 22) // 10
+	for f = math.max(0, ahead and file - 1 or file), math.min(7, ahead and file + 1 or file) do
+		for r = 0, 7 do
+			local v = board[22 + f + r * 10]
+			if math.abs(v) == 1 and (not ahead or (r - rank) * side > 0) then
+				if v == side then
+					mine += 1
+				else
+					theirs += 1
+				end
+			end
+		end
+	end
+	return mine, theirs
+end
+
+local function points(cp)
+	local n = math.floor(cp / 100 + 0.5)
+	return n .. (n == 1 and " point" or " points")
+end
+
+-- reasons for `row`, as a list of { text, clue }. The clue gives the idea away but not the move (Hint only).
+local function reasonsFor(fen, moves, row, danger)
+	local e = Bot.buildEngine(fen, moves)
+	local move = e:moveFromUci(row.uci)
+	if not move then
+		return {}
+	elseif #e:legalMoves() == 1 then
+		return { { "It's your only legal move.", "there is only one legal move" } }
+	end
+	local side, board = e.side, e.board
+	local uci: string = row.uci
+	local from, to = Engine.algToSq(uci:sub(1, 2)), Engine.algToSq(uci:sub(3, 4))
+	local piece, taken = math.abs(board[from]), math.abs(board[to])
+	local fileStep = (to - 22) % 10 - (from - 22) % 10
+	if piece == 1 and fileStep ~= 0 and taken == 0 then
+		taken = 1 -- en passant
+	end
+	local name = PIECES[piece]
+	local wasInDanger, before = piece ~= 6 and inDanger(e, from), attackedFrom(board, from)
+	local homeRank = (from - 22) // 10 == (side == 1 and 0 or 7)
+	local opening = (tonumber(e:getFen():split(" ")[6]) or 99) <= 12
+	local loss = Bot.materialLoss(fen, moves, row.uci) -- once the captures that follow are played out
+	e:makeMove(move)
+	if e:status() == "checkmate" then
+		return { { "It's checkmate.", "there is a checkmate" } }
+	end
+
+	local out = {}
+	local function add(text, clue)
+		out[#out + 1] = { text, clue }
+	end
+	if math.abs(row.v) >= MATE - 500 and row.v > 0 then
+		add("It forces " .. scoreText(row.v) .. ".", "there is a forced mate")
+	end
+	if #uci == 5 then
+		add("It promotes the pawn.", "a pawn can promote")
+	elseif taken > 0 and loss <= -100 then
+		add(("It takes the %s and you come out %s ahead."):format(PIECES[taken], points(-loss)), "you can win material")
+	elseif loss >= 200 then
+		add(("It gives up about %s on purpose. The rest scores worse."):format(points(loss)), "it's a sacrifice")
+	elseif taken > 0 then
+		add(("It trades your %s for their %s."):format(name, PIECES[taken]), "look at the captures")
+	end
+
+	local check = e:inCheck()
+	local hits, fresh = {}, false
+	for sq in attackedFrom(board, to) do
+		local target = math.abs(board[sq])
+		if target == 6 or WORTH[target] > WORTH[piece] or not e:isAttacked(sq, -side) then
+			hits[#hits + 1] = target
+			fresh = fresh or not before[sq]
+		end
+	end
+	table.sort(hits, function(a, b)
+		return a > b
+	end)
+	if fresh and loss < 100 and #hits >= 2 then
+		add(("Fork: your %s hits the %s and the %s at once."):format(name, PIECES[hits[1]], PIECES[hits[2]]), "look for a fork")
+	elseif check then
+		add("It gives check, so they have to answer it.", "look at the checks")
+	elseif fresh and loss < 100 and hits[1] then
+		add(("It attacks their %s."):format(PIECES[hits[1]]), "you can attack something")
+	end
+
+	if danger then
+		if not e:moveFromUci(danger.uci) then
+			add(("It stops %s, which they were threatening."):format(danger.san), "they are threatening something")
+		elseif row.replyUci and row.replyUci ~= danger.uci then
+			add(("They wanted %s. After this it's no longer their best move."):format(danger.san), "they are threatening something")
+		end
+	end
+	if wasInDanger and not inDanger(e, to) then
+		add(("Your %s was in danger, and here it's safe."):format(name), "one of your pieces is in danger")
+	end
+
+	if piece == 6 and math.abs(fileStep) == 2 then
+		add("Castling: the king gets safe and the rook joins in.", "think about king safety")
+	elseif opening and (piece == 2 or piece == 3) and homeRank then
+		add(("It develops your %s, one more piece in play."):format(name), "develop a piece")
+	elseif opening and piece == 1 and (Engine.sqToAlg(to):match("^[de][45]$")) then
+		add("It takes space in the center.", "fight for the center")
+	elseif opening and piece == 1 and Engine.sqToAlg(from):match(side == 1 and "^[de]2$" or "^[de]7$") then
+		add("It opens the way for your bishop and queen.", "let your pieces out")
+	elseif piece == 1 and #uci == 4 and select(2, pawnsNear(board, to, side, true)) == 0 then
+		add("It's a passed pawn: no enemy pawn can stop it from promoting.", "look at your pawns")
+	elseif piece == 4 and fileStep ~= 0 and pawnsNear(board, to, side) == 0 then
+		add("It puts the rook on a file with none of your pawns in the way.", "find your rook a better file")
+	end
+	if not out[1] then
+		add("No tactic here. It's a quiet move that improves your position a little.", "no tactic, just a quiet move")
+	end
+	return out
+end
+
+-- the best move against the runner-up
+local function compare(best, second)
+	if not second then
+		return nil
+	end
+	local gap = winChance(best.v) - winChance(second.v)
+	if gap < INACCURACY then
+		return ("%s is about as good, so play the one you understand."):format(second.san)
+	end
+	local reply = second.reply and (", because they answer %s"):format(second.reply) or ""
+	return ("Why not %s? It's %d%% worse%s."):format(second.san, gap, reply)
+end
+assert(compare({ v = 300, san = "a" }, { v = -300, san = "b", reply = "c" }):find("they answer c", 1, true))
+
 -- worker ---------------------------------------------------------------------
 local on, arrows, want = true, true, SHOW_DEFAULT
 local hintOnly, gradeOn, threatOn, lineOn, auto = false, true, true, true, false
 local revealed = false -- "Reveal move" was pressed for this position
 local threat, line, gradeText = nil, nil, nil
 local ideaOn, idea, ideaJob = true, nil, 0 -- idea = { rows, text } for the piece in your hand
+local whyOn, lesson = true, nil -- lesson = { text, clue } for the best move
 local quickBest -- uci of the client engine's pick, set once its search is over
 local rev = 0 -- an option that changes the search bumps it, so the position is looked at again
 local running = true
@@ -357,19 +554,22 @@ local function grade(s, ply, cancelled)
 		return
 	end
 	local rootV = scoreFor(root, side)
-	local v = rootV
+	local v, played = rootV, {}
 	if uci ~= root.best then
-		local found = scoreAfter(fen, before, uci, side, cancelled)
+		local found, reply, after = scoreAfter(fen, before, uci, side, cancelled)
 		if not found then
 			return
 		end
 		v = found
+		setReply(played, fen, after, reply)
 	end
 	local cost = winChance(rootV) - winChance(v)
 	local text = ("%s: %s, %s -> %s"):format(san, (judge(cost)), scoreText(rootV), scoreText(v))
 	if cost >= INACCURACY then
 		local m = e:moveFromUci(root.best)
-		text ..= ". Best was " .. (m and e:moveToSan(m) or root.best)
+		text ..= (played.reply and ", because they answer " .. played.reply or "")
+			.. ". Best was "
+			.. (m and e:moveToSan(m) or root.best)
 	end
 	gradeText, dirty = text, true
 	log("grade", text)
@@ -462,7 +662,7 @@ local function analyse(fen, moves, count, cancelled, onBest)
 		return
 	end
 	quickBest = rows[1].uci
-	if threatOn then
+	if threatOn or whyOn then
 		local found = findThreat(fen, moves, rows[1].v, cancelled)
 		if cancelled() then
 			return
@@ -509,7 +709,7 @@ local function analyse(fen, moves, count, cancelled, onBest)
 	sortRows(list)
 	publish(list, verdict(list))
 	log(("%s  %s  depth %d"):format(list[1].san, scoreText(list[1].v), list[1].depth))
-	return list[1]
+	return list[1], list[2]
 end
 
 local function work(s, fen, moves, cancelled)
@@ -523,8 +723,27 @@ local function work(s, fen, moves, cancelled)
 			log("line", text, " threat", threat and threat.san or "-")
 		end
 	end
-	-- auto-play only needs the one move, so it doesn't wait for the others to be scored
-	local first = analyse(fen, moves, playing and 1 or want, cancelled, function(row)
+	local function explain(row, second)
+		if not whyOn or playing then
+			return
+		end
+		local ok, reasons = pcall(reasonsFor, fen, moves, row, threat)
+		if not ok then
+			warn("[rochess] why threw: " .. tostring(reasons))
+			return
+		end
+		local texts = {}
+		for i = 1, math.min(WHY_MAX, #reasons) do
+			texts[i] = "- " .. reasons[i][1]
+		end
+		texts[#texts + 1] = compare(row, second)
+		lesson = { text = ("Why %s:\n%s"):format(row.san, table.concat(texts, "\n")), clue = reasons[1] and reasons[1][2] }
+		dirty = true
+	end
+	-- auto-play only needs the one move, so it doesn't wait for the others to be scored. Otherwise the runner-up
+	-- is scored even when one arrow is shown: "best" means little without what it's better than
+	local first, second = analyse(fen, moves, playing and 1 or math.max(2, want), cancelled, function(row)
+		explain(row)
 		if gradeOn and s.ucis[#moves + 1] and not s.summonPly then
 			spawnGrade(s, #moves + 1) -- stepping through a game: judge what was played from here
 		end
@@ -540,6 +759,7 @@ local function work(s, fen, moves, cancelled)
 		playBest(s, first, cancelled)
 		return
 	end
+	explain(first, second)
 	-- last, because it costs another ~3s: what the server answers to the best move
 	if not first.reply then
 		local v, reply, after = scoreAfter(fen, moves, first.uci, Bot.buildEngine(fen, moves).side, cancelled)
@@ -550,6 +770,7 @@ local function work(s, fen, moves, cancelled)
 			if shown[1] and shown[1].uci == first.uci then
 				shown[1].reply, dirty = first.reply, true
 			end
+			explain(first, second)
 		end
 	end
 	if lineOn and (first.reply or first.uci ~= lineFrom) then
@@ -583,7 +804,7 @@ task.spawn(function()
 		if key ~= lastKey then
 			lastKey = key
 			job += 1
-			threat, line, revealed, quickBest = nil, nil, false, nil
+			threat, line, revealed, quickBest, lesson = nil, nil, false, nil, nil
 			publish({}, why or "thinking")
 			if not why then
 				local mine = job
@@ -692,6 +913,7 @@ local lines = {}
 for i = 1, SHOW_MAX do
 	lines[i] = Moves:AddLabel("-", true)
 end
+local whyLabel = Moves:AddLabel("Why: -", true)
 local ideaLabel = Moves:AddLabel("Your idea: -", true)
 local lineLabel = Moves:AddLabel("Line: -", true)
 local threatLabel = Moves:AddLabel("Threat: -", true)
@@ -730,6 +952,15 @@ Opts:AddDropdown("Count", {
 	end,
 })
 
+Opts:AddToggle("Why", {
+	Text = "Explain the best move",
+	Tooltip = "Says why the green arrow is best and what's wrong with the runner-up. With Hint only on, gives a clue instead",
+	Default = true,
+	Callback = function(state)
+		whyOn = state
+		rev += 1
+	end,
+})
 Opts:AddToggle("Idea", {
 	Text = "Check my idea",
 	Tooltip = "Pick a piece up: green squares are fine, amber and orange lose some chances, red is a blunder",
@@ -800,7 +1031,8 @@ local drain = RunService.Heartbeat:Connect(function()
 			end
 		end
 	end
-	pcall(drawArrows, arrows and rows or {}, arrows and threat or nil, hiding and shown[1] or nil, ideaRows)
+	local danger = threatOn and threat or nil -- the explanation looks for it even with the arrow off
+	pcall(drawArrows, arrows and rows or {}, arrows and danger or nil, hiding and shown[1] or nil, ideaRows)
 	pcall(function()
 		for i, label in ipairs(lines) do
 			local row = rows[i]
@@ -824,7 +1056,10 @@ local drain = RunService.Heartbeat:Connect(function()
 			lines[1]:SetText("Move the piece on " .. shown[1].uci:sub(1, 2))
 		end
 		lineLabel:SetText("Line: " .. (not hiding and line or "-"))
-		threatLabel:SetText("Threat: " .. (threat and threat.san or "-"))
+		threatLabel:SetText("Threat: " .. (danger and danger.san or "-"))
+		whyLabel:SetText(
+			not lesson and "Why: -" or hiding and "Clue: " .. (lesson.clue or "-") .. "." or lesson.text
+		)
 		gradeLabel:SetText("Your move: " .. (gradeText or "-"))
 		Window:SetStatus({ { "Best", rows[1] and rows[1].san or "-" }, { "Now", hiding and "hint on" or note } }) -- the note can name the move
 	end)
