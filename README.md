@@ -95,6 +95,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Golf for Animals                    | `83797409483112`  | `golf_for_animals.lua`                 |
 | Knife for Animals                   | `103535523451445` | `knife_for_animals.lua`                |
 | Grow Wings                          | `135213262003668` | `grow_wings.lua`                       |
+| Jump for Animals                    | `72019867952763`  | `jump_for_animals.lua`                 |
 | Jump for Cases                      | `93545804988403`  | `jump_for_cases.lua`                   |
 | Jump for SCP                        | `123724279728430` | `jump_for_scp.lua`                     |
 | Jump To Steal Soccer Players        | `133294838637122` | `jump_for_soccer_players.lua`          |
