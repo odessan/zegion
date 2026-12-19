@@ -9,6 +9,8 @@
      WHY     : the reasons behind the green arrow (fork, wins a piece, stops a threat, castling...) and what is
                wrong with the runner-up, even when one arrow is shown. Read off the board, so a deep plan
                shows up as "quiet move". With Hint only on it gives a clue without naming the move.
+               It is in the panel and on a card on the emptiest part of the board (click-through, hidden
+               while you hold a piece).
      IDEA    : pick a piece up and every square it can go to is colored by what the move costs you: green
                fine, amber inaccuracy, orange mistake, red blunder. Client engine first, then the server
                checks the three best squares. With Hint only on, it marks the bad squares and no others.
@@ -47,6 +49,8 @@ local COLOR_MISTAKE = Color3.fromRGB(235, 120, 40)
 local IDEA_TIME = 1 -- seconds of client search over the moves of the piece you picked up
 local IDEA_CHECK = 3 -- how many of those moves the server checks, best first, ~3s each
 local WHY_MAX = 3 -- reasons given for the best move, strongest first
+local CARD_COLS = 4 -- width of the Why card on the board, in squares
+local CARD_CHARS, CARD_LINES = 36, 4 -- letters per line and lines per square it is sized for. Lower = bigger card, bigger text
 local IDEA_TEXT = 8 -- how many of them the panel names (the board colors all)
 local THREAT_TIME = 0.4 -- seconds of client search for the threat
 local THREAT_MIN = 100 -- centipawns passing must cost you before it counts as a threat. Lower = more red arrows
@@ -896,6 +900,117 @@ local function drawArrows(rows, danger, hintRow, ideaRows)
 	end
 end
 
+-- why card -------------------------------------------------------------------
+-- The explanation on the board itself. It lives in the board's own top layer, so it follows the board when that
+-- moves, resizes or closes, and everything is sized by Scale because the game puts its own UIScale on top.
+
+-- the CARD_COLS x `tall` spot that covers least. cost[row][col], from 0, as seen on screen
+local function pickSpot(cost, tall)
+	local bestX, bestY, least = 0, 0, math.huge
+	for y = 0, 8 - tall do
+		for x = 0, 8 - CARD_COLS do
+			local sum = 0
+			for row = y, y + tall - 1 do
+				for col = x, x + CARD_COLS - 1 do
+					sum += cost[row][col]
+				end
+			end
+			if sum < least then
+				bestX, bestY, least = x, y, sum
+			end
+		end
+	end
+	return bestX, bestY
+end
+do
+	local cost = {}
+	for row = 0, 7 do
+		cost[row] = {}
+		for col = 0, 7 do
+			cost[row][col] = (row >= 5 and row <= 6 and col >= 3 and col <= 6) and 0 or 1
+		end
+	end
+	local x, y = pickSpot(cost, 2)
+	assert(x == 3 and y == 5)
+end
+
+local card, cardOn = nil, true
+
+local function screenSquare(board, index)
+	local pos = board:sqPos(index)
+	return math.clamp(math.floor(pos.X.Scale * 8 + 0.5), 0, 7), math.clamp(math.floor(pos.Y.Scale * 8 + 0.5), 0, 7)
+end
+
+-- `marked` = the moves drawn as arrows, so the card keeps off them
+local function drawCard(text, marked)
+	local board = App.board
+	if not (board and text and cardOn) then
+		if card then
+			card:Destroy()
+			card = nil
+		end
+		return
+	end
+	if not (card and card.Parent == board.dragLayer) then
+		if card then
+			card:Destroy()
+		end
+		card = Instance.new("TextLabel")
+		card.Name = "Why"
+		card.Active = false -- clicks go through to the piece under it
+		card.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+		card.BackgroundTransparency = 0.15
+		card.BorderSizePixel = 0
+		card.Font = Enum.Font.GothamMedium
+		card.TextColor3 = Color3.fromRGB(240, 240, 240)
+		card.TextScaled = true
+		card.TextWrapped = true
+		card.TextXAlignment = Enum.TextXAlignment.Left
+		card.ZIndex = 5
+		local limit = Instance.new("UITextSizeConstraint")
+		limit.MaxTextSize = 18
+		limit.Parent = card
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0.06, 0)
+		corner.Parent = card
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft, pad.PaddingRight = UDim.new(0.04, 0), UDim.new(0.03, 0)
+		pad.PaddingTop, pad.PaddingBottom = UDim.new(0.05, 0), UDim.new(0.05, 0)
+		pad.Parent = card
+		card.Parent = board.dragLayer
+	end
+
+	local cost = {}
+	for row = 0, 7 do
+		cost[row] = table.create(8, 0)
+		cost[row][0] = 0
+	end
+	for i = 1, 64 do
+		if board.position[i] ~= 0 then
+			local col, row = screenSquare(board, i)
+			cost[row][col] += 3
+		end
+	end
+	for _, row in ipairs(marked) do
+		local x1, y1 = screenSquare(board, Engine.algToIndex64(row.uci:sub(1, 2)))
+		local x2, y2 = screenSquare(board, Engine.algToIndex64(row.uci:sub(3, 4)))
+		local steps = math.max(math.abs(x2 - x1), math.abs(y2 - y1))
+		for i = 0, steps do
+			local t = i / steps
+			cost[math.floor(y1 + (y2 - y1) * t + 0.5)][math.floor(x1 + (x2 - x1) * t + 0.5)] += 10
+		end
+	end
+	local textLines = 0
+	for _, part in ipairs(text:split("\n")) do
+		textLines += math.ceil(#part / CARD_CHARS)
+	end
+	local tall = math.clamp(math.ceil(textLines / CARD_LINES), 1, 3)
+	local x, y = pickSpot(cost, tall)
+	card.Text = text
+	card.Size = UDim2.fromScale(CARD_COLS / 8, tall / 8)
+	card.Position = UDim2.fromScale(x / 8, y / 8)
+end
+
 -- gui ------------------------------------------------------------------------
 local PANEL_URL = "https://raw.githubusercontent.com/odessan/Zegion/main/panel_obsidian.lua"
 local panel = loadstring(game:HttpGet(PANEL_URL))()
@@ -961,6 +1076,14 @@ Opts:AddToggle("Why", {
 		rev += 1
 	end,
 })
+Opts:AddToggle("WhyBoard", {
+	Text = "Explanation on the board",
+	Tooltip = "Shows it on the emptiest part of the board too. Clicks go through it, and it hides while you hold a piece",
+	Default = true,
+	Callback = function(state)
+		cardOn, dirty = state, true
+	end,
+})
 Opts:AddToggle("Idea", {
 	Text = "Check my idea",
 	Tooltip = "Pick a piece up: green squares are fine, amber and orange lose some chances, red is a blunder",
@@ -1015,6 +1138,9 @@ Opts:AddToggle("Auto", {
 
 -- Heartbeat, not the worker: a resumed thread may not write to the panel
 local drain = RunService.Heartbeat:Connect(function()
+	if card then
+		card.Visible = not (App.board and App.board.selected)
+	end
 	if not dirty then
 		return
 	end
@@ -1033,6 +1159,16 @@ local drain = RunService.Heartbeat:Connect(function()
 	end
 	local danger = threatOn and threat or nil -- the explanation looks for it even with the arrow off
 	pcall(drawArrows, arrows and rows or {}, arrows and danger or nil, hiding and shown[1] or nil, ideaRows)
+	local whyText = lesson and (hiding and "Clue: " .. (lesson.clue or "-") .. "." or lesson.text) or nil
+	local marked = {}
+	if arrows then
+		marked = table.clone(rows)
+		marked[#marked + 1] = danger
+	end
+	local ok, err = pcall(drawCard, whyText, marked)
+	if not ok then
+		log("card failed:", err)
+	end
 	pcall(function()
 		for i, label in ipairs(lines) do
 			local row = rows[i]
@@ -1057,9 +1193,7 @@ local drain = RunService.Heartbeat:Connect(function()
 		end
 		lineLabel:SetText("Line: " .. (not hiding and line or "-"))
 		threatLabel:SetText("Threat: " .. (danger and danger.san or "-"))
-		whyLabel:SetText(
-			not lesson and "Why: -" or hiding and "Clue: " .. (lesson.clue or "-") .. "." or lesson.text
-		)
+		whyLabel:SetText(whyText or "Why: -")
 		gradeLabel:SetText("Your move: " .. (gradeText or "-"))
 		Window:SetStatus({ { "Best", rows[1] and rows[1].san or "-" }, { "Now", hiding and "hint on" or note } }) -- the note can name the move
 	end)
@@ -1077,6 +1211,7 @@ local function stopAll()
 	running = false
 	drain:Disconnect()
 	pcall(drawArrows, {})
+	pcall(drawCard, nil)
 end
 
 Library:OnUnload(function()
