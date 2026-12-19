@@ -71,6 +71,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Build a Pyramid                     | `123720558354386` | `build_a_pyramid.lua`                  |
 | Destroy a Vault                     | `91034536684382`  | `destroy_a_vault.lua`                  |
 | Dig Into Secrets                    | `119409763193569` | `dig_into_secrets.lua`                 |
+| Drop An Egg To The Core             | `126736795799098` | `drop_an_egg.lua`                      |
 | Dream Car Collection                | `76841016201110`  | `dream_car_collection.lua`             |
 | Don't Steal a Bobo                  | `120135584963579` | `dont_steal_a_bobo.lua`                |
 | Don't Steal My Egg                  | `135675416428111` | `dont_steal_my_egg.lua`                |
