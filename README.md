@@ -50,6 +50,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | +1 Poop for Brainrots               | `87810710637189`  | `poop_for_brainrots.lua`               |
 | +1 Skate for Brainrots              | `115852335239914` | `skate_for_brainrots.lua`              |
 | +1 Wings for Brainrots              | `84332574190497`  | `wings_for_brainrots.lua`              |
+| Arrow a Dragon                      | `103805722276790` | `arrow_a_dragon.lua`                   |
 | Assassins for Animals               | `90148168792537`  | `assassins_for_animals.lua`            |
 | Backflip for Eggs                   | `88611017452341`  | `backflip_for_eggs.lua`                |
 | Be Flash For Brainrots!             | `136066387156306` | `flash_for_brainrots.lua`              |
