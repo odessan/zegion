@@ -1,11 +1,11 @@
---[[ Violence District -- ESP, auto skill check, Twist of Fate aim (93978595733734)
+--[[ Violence District -- ESP, auto skill check (93978595733734)
 
      ESP       : every other player gets a through-walls outline and a name tag, coloured
                  by their team. The round is Killer vs Survivors, so the colour IS the
                  information -- red is the thing hunting you, green is everyone else,
                  orange is a survivor who's been knocked.
-     GENS      : a label per generator with its live repair percentage -- the number is
-                 the point, so this one is text and not an outline.
+     GENS      : an outline to find each generator, plus a label with its live repair
+                 percentage -- the number is the point, the glow just gets you there.
      PALLETS   : an outline on every pallet still standing. A dropped-and-broken one
                  leaves the folder, so the tag going away IS the "already used" signal.
      WINDOWS   : an outline on every vault window.
@@ -14,9 +14,12 @@
                  All four are found by CollectionService tag (Generator / pallet /
                  window / Exit), not by path, so a new map doesn't need a new script.
                  Roblox draws at most 31 Highlights at once and says nothing about the
-                 rest, so players are adorned first and objects nearest-first.
+                 rest, so players are adorned first and objects nearest-first. Live with
+                 every row on: 4 players + 2 gates + 7 gens + 18 pallets = 31 exactly,
+                 so the 12 windows only draw once you're close enough to beat a pallet.
 
-     SKILLCHK  : presses Space inside the success band of the repair minigame. The band
+     SKILLCHK  : presses your skill-check bind (Space unless you rebound it) inside the
+                 success band of the repair minigame, late rather than never. The band
                  is 102 to 116 degrees PAST Goal.Rotation -- the game's own numbers, read
                  out of Workspace.<you>.Skillcheck-gen, not guessed. Aiming at
                  Goal.Rotation itself, as this used to, misses by about a hundred degrees.
@@ -31,23 +34,11 @@
                  A missed press is just a missed check, handled by the game as normal.
                  Covers healing too; it is the same GUI.
 
-     TOF AIM   : Twist of Fate always points at the killer. Aim and shoot the way you
-                 normally would -- this rewrites the direction on its way out, so the
-                 client's own gates (injured, cooldown, silenced, mid-action) still
-                 apply and nothing about the shot looks unusual except that it lands.
-
-                 It does NOT beat the 40% misfire. The client sends only the item and a
-                 direction; the server rolls, raycasts and answers "Shoot" or
-                 "SelfDamage" (ReplicatedStorage.Modules.Items.TwistoffateClient). There
-                 is no client-side roll to flip and no hit chance replicated anywhere --
-                 a misfire is decided on a machine this script can't reach. What this
-                 removes is every OTHER way to miss.
-
-     Client-side only otherwise: the ESP fires no remotes, so it can't be rejected and
+     Client-side only: the ESP fires no remotes, so it can't be rejected and
      it can't desync you. It draws what the client already replicates.
 
-     Executor only: the panel is WindUI, fetched with HttpGet, which Studio blocks.
-     RightControl rolls it up to a bare Zegion pill, RightAlt hides it outright.
+     Executor only: the panel is Obsidian (panel_obsidian.lua), fetched with HttpGet,
+     which Studio blocks. RightControl opens / closes it (so does the Zegion logo).
      Stop: getgenv().violenceEspStop() ]]
 
 -- config ---------------------------------------------------------------------
@@ -306,6 +297,11 @@ local function syncObjects(me, budget)
 
 	local seen = {}
 	for _, w in ipairs(wanted) do
+		-- resolve() can fold two tags onto one model (both levers of one gate); a second
+		-- visit would spend a second Highlight slot on the same outline.
+		if seen[w.inst] then
+			continue
+		end
 		seen[w.inst] = true
 		local m = markFor(w.inst, w.row.mode)
 		if m.hl then
@@ -398,12 +394,49 @@ end
 -- half of a client-authoritative decision; make the client decide the way you want.
 local PRESS_AT = 102 -- degrees past Goal.Rotation where "success" starts (game's number)
 local PRESS_END = 116 -- ...and ends. Past this to +159 is "neutral", beyond that "fail".
+local NEUTRAL_END = 159
 -- Press on entry, not in the middle: the needle only ever arrives from below, and the
 -- frame or two the keypress spends reaching the game's handler carries it further in.
 -- Landing at the far edge would demote a success to a neutral.
+--
+-- The needle is a linear tween to 360 over 1.3 * Character.skillcheckspeed seconds
+-- (floor 0.4s): ~277 deg/s at speed 1, so the band is about 3 frames at 60 FPS. A faster
+-- check, or a slow client, can step clean over it -- and NOT pressing is the worst
+-- outcome, because the tween finishing is itself a "fail". So a needle we first see past
+-- the band, still short of +159, gets a late press: a neutral instead of a fail.
+--
+-- King Scourge (killer perk) keeps the frame up and jumps Goal to Line + 4.5..94.5 after
+-- every hit while the needle keeps spinning past 360 -- which is why a Goal jump re-arms.
+-- Live, 2026-11-23: 13 chained hits, needle 262 -> 1862, every press inside the band, and a
+-- fail would have ended the chain. Normal checks pressed 0-3 degrees past band entry.
+-- Healing (Skillcheck-player) grades on the same 102/116/159.
+
+-- The key is the player's own bind (Settings > Keybinds), stored as the kb_skillcheck
+-- attribute -- KeybindsConfig.getRaw reads the same thing, defaulting to Space. A hard-coded
+-- Space does nothing for someone who rebound it.
+local MOUSE_BIND = { MouseButton1 = 0, MouseButton2 = 1 }
 
 local VIM = game:GetService("VirtualInputManager")
 local skill = { on = false, log = false }
+
+local function boundKey()
+	return player:GetAttribute("kb_skillcheck") or "Space"
+end
+
+local function sendBind(raw, down)
+	local button = MOUSE_BIND[raw]
+	if button then
+		-- shortcut: clicks the screen centre, which the game reads as gameProcessed if a
+		-- GUI there sinks input. Untested; a mouse-bound skill check is the rare case.
+		local c = workspace.CurrentCamera.ViewportSize / 2
+		VIM:SendMouseButtonEvent(c.X, c.Y, button, down, game, 0)
+		return
+	end
+	local ok, key = pcall(function()
+		return Enum.KeyCode[raw]
+	end)
+	VIM:SendKeyEvent(down, ok and key or Enum.KeyCode.Space, false, game)
+end
 
 local function checkParts()
 	local gui = player:FindFirstChildOfClass("PlayerGui")
@@ -412,6 +445,7 @@ local function checkParts()
 	if frame and frame.Visible then
 		return frame:FindFirstChild("Line"), frame:FindFirstChild("Goal")
 	end
+	return nil, nil
 end
 
 local skillGen = 0
@@ -423,132 +457,68 @@ local function setSkill(state)
 		return
 	end
 	task.spawn(function()
-		local armed = true
+		local armed, lastGoal, lastRot = true, nil, nil
+		local held = boundKey()
 		while skill.on and skillGen == mine do
 			local line, goal = checkParts()
 			if not line or not goal then
-				armed = true -- the prompt is down; the next one is a new check
-			else
-				local rot, from = line.Rotation, goal.Rotation + PRESS_AT
-				if skill.log then
-					print(("[violence] line %.1f goal %.1f window %.0f-%.0f"):format(
-						rot, goal.Rotation, from, goal.Rotation + PRESS_END))
+				if armed and lastRot and skill.log then
+					-- Closed without a press. Short of the band is the game ending it (King
+					-- Scourge's timer, walking off); past it means we never saw a frame to press on.
+					local early = lastRot < lastGoal + PRESS_AT
+					print(("[violence] %s: last needle %.1f, band %.0f-%.0f"):format(
+						early and "closed before the band" or "MISSED",
+						lastRot, lastGoal + PRESS_AT, lastGoal + PRESS_END))
 				end
-				if armed and rot >= from and rot <= goal.Rotation + PRESS_END then
+				armed, lastGoal, lastRot = true, nil, nil -- the next prompt is a new check
+			else
+				local rot, g = line.Rotation, goal.Rotation
+				-- A new Goal with the frame still up is a new check too; re-arming only when
+				-- the prompt hides would sit out every check the game chains back to back.
+				-- A jump, frame to frame, not drift: a goal that animates must not re-arm a
+				-- second press inside one band.
+				if not lastGoal or math.abs(g - lastGoal) > 1 then
+					armed = true
+				end
+				lastGoal, lastRot = g, rot
+				local inBand = rot >= g + PRESS_AT and rot <= g + PRESS_END
+				local late = rot > g + PRESS_END and rot <= g + NEUTRAL_END
+				if armed and (inBand or late) then
 					armed = false
-					VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+					held = boundKey()
+					if skill.log then
+						print(("[violence] %s press (%s) at %.1f, band %.0f-%.0f"):format(
+							inBand and "band" or "LATE", held, rot, g + PRESS_AT, g + PRESS_END))
+					end
+					sendBind(held, true)
 					task.wait()
-					VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+					sendBind(held, false)
 				end
 			end
 			task.wait() -- the needle crosses a 14 degree band in a handful of frames
 		end
 		-- Never leave the key logically held if the loop is killed mid-press.
-		pcall(function()
-			VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
-		end)
+		pcall(sendBind, held, false)
 	end)
-end
-
--- twist of fate --------------------------------------------------------------
--- The item's whole client half is one line: Fire:FireServer(item, camera.LookVector).
--- So rather than rebuild that call -- which means guessing what `item` is, and losing
--- every gate the game already enforces -- hook the namecall and swap arg 2 for a vector
--- aimed at the killer. The game supplies the item, the aim, the cooldown and the
--- animation; only the direction is ours.
-local Remotes = game:GetService("ReplicatedStorage"):WaitForChild("Remotes", 10)
-local Fire = Remotes
-	and Remotes:WaitForChild("Items", 10)
-	and Remotes.Items:WaitForChild("Twist of Fate", 10)
-	and Remotes.Items["Twist of Fate"]:WaitForChild("Fire", 10)
-
--- The hook outlives the panel: a __namecall hook can't be cleanly removed, so it's
--- installed once per session and reads a flag. Re-pasting reuses it instead of stacking
--- a second one -- which is why the state lives in getgenv and not in a local.
-local aim = getgenv().ZegionTofAim or { on = false, hooked = false }
-getgenv().ZegionTofAim = aim
-
--- The direction is computed OUT here, on its own beat, and the hook only reads the
--- field. That's not an optimisation: finding the killer means GetPlayers/FindFirstChild,
--- and a namecall made from inside the namecall hook overwrites getnamecallmethod() for
--- the call still in flight -- so the pass-through fired as Fire:FindFirstChild(item,
--- direction) instead of FireServer, which is the "argument #1 expects a string" and
--- "unable to cast Vector3 to bool" pair. Nothing inside the hook may call a method.
-local function killerRoot()
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= player and plr.Team and plr.Team.Name == "Killer" then
-			return rootOf(plr.Character)
-		end
-	end
-end
-
-local aimGen = 0
-local function trackKiller(state)
-	aimGen += 1
-	local mine = aimGen
-	if not state then
-		aim.dir = nil
-		return
-	end
-	task.spawn(function()
-		while aim.on and aimGen == mine do
-			-- ponytail: aimed root-to-root. If the server ever raycasts from the barrel
-			-- instead, the few studs of offset show up as misses at range and the fix is
-			-- to originate this at the gun model's Primarypart.
-			local target, me = killerRoot(), rootOf(player.Character)
-			aim.dir = (target and me) and (target.Position - me.Position).Unit or nil
-			task.wait() -- the shot uses whatever this last wrote, so a frame stale at most
-		end
-		aim.dir = nil
-	end)
-end
-
-if Fire and not aim.hooked and hookmetamethod and getnamecallmethod then
-	local wrap = newcclosure or function(f)
-		return f
-	end
-	local old
-	old = hookmetamethod(
-		game,
-		"__namecall",
-		wrap(function(self, ...)
-			-- Table reads and comparisons only in here. No method calls. See above.
-			if aim.on and aim.dir and self == Fire and getnamecallmethod() == "FireServer" then
-				local item = ...
-				return old(self, item, aim.dir)
-			end
-			return old(self, ...)
-		end)
-	)
-	aim.hooked = true
 end
 
 -- gui ------------------------------------------------------------------------
-local PANEL_URL = "https://raw.githubusercontent.com/odessan/Zegion/main/panel.lua"
+local PANEL_URL = "https://raw.githubusercontent.com/odessan/Zegion/main/panel_obsidian.lua"
 local panel = loadstring(game:HttpGet(PANEL_URL))()
-
-local Window, WindUI = panel({
-	game = "Violence District", -- fallback until the live name lands
-	folder = "ViolenceDistrict", -- unchanged: renaming it orphans configs already saved in-game
-	size = UDim2.fromOffset(440, 430), -- seven rows across three sections
-})
+local Window, Library = panel({ game = "Violence District" })
 if not Window then
-	return -- panel.lua already said why
+	return -- panel_obsidian.lua already said why
 end
 
-local Tab = Window:Tab({ Title = "Main", Icon = "solar:eye-bold" })
-local Sec = Tab:Section({
-	Title = "ESP",
-	Icon = "solar:users-group-rounded-bold",
-	Box = true,
-	BoxBorder = true,
-	Opened = true,
-})
+local Tab = Window:AddTab("Main", "eye")
+local Esp = Tab:AddLeftGroupbox("ESP", "scan-eye")
+local Repair = Tab:AddRightGroupbox("Repairing", "wrench")
 
-Sec:Toggle({
-	Title = "Player ESP",
-	Desc = "Outline + name tag on everyone, coloured by team",
-	Value = false,
+-- Idx is the key a saved config stores the row under: never rename one.
+Esp:AddToggle("PlayerESP", {
+	Text = "Player ESP",
+	Tooltip = "Outline + name tag on everyone, coloured by team",
+	Default = false,
 	Callback = function(v)
 		esp.players = v
 		restart()
@@ -557,10 +527,10 @@ Sec:Toggle({
 
 for _, row in ipairs(OBJECTS) do
 	esp[row.key] = false
-	Sec:Toggle({
-		Title = row.title,
-		Desc = row.desc,
-		Value = false,
+	Esp:AddToggle("ESP_" .. row.key, {
+		Text = row.title,
+		Tooltip = row.desc,
+		Default = false,
 		Callback = function(v)
 			esp[row.key] = v
 			restart()
@@ -568,55 +538,25 @@ for _, row in ipairs(OBJECTS) do
 	})
 end
 
-local RepairSec = Tab:Section({
-	Title = "Repairing",
-	Icon = "solar:bolt-circle-bold",
-	Box = true,
-	BoxBorder = true,
-	Opened = true,
-})
+Esp:AddLabel("Red = Killer, green = Survivors, orange = knocked, grey = Spectator, white = no team yet", true)
 
-RepairSec:Toggle({
-	Title = "Auto skill check",
-	Desc = "Presses Space inside the real success band. Works for healing too",
-	Value = false,
+Repair:AddToggle("AutoSkill", {
+	Text = "Auto skill check",
+	Tooltip = "Presses your skill-check key inside the real success band. Works for healing too",
+	Default = false,
 	Callback = setSkill,
 })
 
-RepairSec:Toggle({
-	Title = "Log skill checks",
-	Desc = "Prints the needle, the goal and the success window to F9",
-	Value = false,
+Repair:AddToggle("LogSkill", {
+	Text = "Log skill checks",
+	Tooltip = "Prints each press, and each check that closed unpressed, to F9",
+	Default = false,
 	Callback = function(v)
 		skill.log = v
 	end,
 })
 
-local ItemSec = Tab:Section({
-	Title = "Twist of Fate",
-	Icon = "solar:crosshair-bold",
-	Box = true,
-	BoxBorder = true,
-	Opened = true,
-})
-
-ItemSec:Toggle({
-	Title = "Aim at killer",
-	Desc = "Shoot as normal; the shot points at the killer. Can't beat the 40% misfire -- that roll is the server's",
-	Value = false,
-	Callback = function(v)
-		if v and not aim.hooked then
-			warn("[violence] no namecall hook -- executor is missing hookmetamethod/getnamecallmethod")
-		end
-		aim.on = v
-		trackKiller(v) -- the hook can't look the killer up itself; this feeds it
-	end,
-})
-
-Tab:Paragraph({
-	Title = "Teams",
-	Desc = "Red = Killer, green = Survivors, grey = Spectator, white = no team yet",
-})
+Window:AddSettingsTab("ViolenceDistrict", {}) -- last: the config manager restores only what exists
 
 -- close ----------------------------------------------------------------------
 local function stopAll()
@@ -626,14 +566,12 @@ local function stopAll()
 	end
 	restart() -- anyOn() is false now, so this clears every mark instead of relooping
 	setSkill(false)
-	aim.on = false -- the hook stays installed for the session; the flag is the off switch
-	trackKiller(false)
 	pcall(function()
 		holder:Destroy()
 	end)
 end
 
-Window:OnDestroy(function()
+Library:OnUnload(function()
 	stopAll()
 	getgenv().violenceEspStop = nil
 end)
@@ -641,7 +579,7 @@ end)
 getgenv().violenceEspStop = function()
 	stopAll()
 	pcall(function()
-		Window:Destroy()
+		Library:Unload()
 	end)
 	getgenv().violenceEspStop = nil
 end
