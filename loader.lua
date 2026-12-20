@@ -148,6 +148,7 @@ local GAMES = {
 	["125668991074299"] = "build_an_ai.lua", -- Build an AI
 	["130878180532794"] = "rochess.lua", -- RoChess
 	["126736795799098"] = "drop_an_egg.lua", -- Drop An Egg To The Core
+	["100047252348429"] = "juragan_kosan.lua", -- Juragan Kosan
 	-- dump / dump_v2 aren't here, and aren't in the repo at all: they're local tools you
 	-- paste in when you want them, not things that should fire the moment you join.
 }
