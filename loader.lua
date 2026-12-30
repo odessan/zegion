@@ -141,6 +141,7 @@ local GAMES = {
 	["103535523451445"] = "knife_for_animals.lua", -- Knife for Animals
 	["72019867952763"] = "jump_for_animals.lua", -- Jump for Animals
 	["98530552628966"] = "throw_food_for_big_dragons.lua", -- Throw Food for Big Dragons
+	["98454842475541"] = "throw_powers_for_superheroes.lua", -- Throw Powers for Superheroes
 	["71238998467828"] = "bomb_for_animals.lua", -- Bomb for Animals
 
 	["90148168792537"] = "assassins_for_animals.lua", -- Assassins for Animals
