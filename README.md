@@ -155,6 +155,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Chop a Tree                         | `110730550789828` | `chop_a_tree.lua`                      |
 | Steal a Mysterious Egg (World 2)    | `117032685902228` | `steal_a_mysterious_egg.lua`           |
 | Deep Fishing                        | `132239307080610` | `deep_fishing.lua`                     |
+| Deep Ice Fishing                    | `83591035318004`  | `deep_ice_fishing.lua`                 |
 | Sell Lemons (World 1)               | `79268393072444`  | `sell_lemons.lua`                      |
 | Sell Lemons (World 2)               | `75881787709393`  | `sell_lemons_w2.lua`                   |
 | Strength to Grow Arms               | `86259628805375`  | `strength_to_grow_arms.lua`            |
