@@ -121,6 +121,7 @@ local GAMES = {
 	["137395343406581"] = "roll_for_pets_to_fight.lua", -- Roll for Pets to Fight
 	["81833593897486"] = "anime_farm.lua", -- Anime Farm
 	["127366577128237"] = "pull_a_dino.lua", -- Pull a Dino
+	["102393510184784"] = "pull_a_seed.lua", -- Pull a Seed
 	["107192230357786"] = "fish_for_secret_animals.lua", -- Fish for Secret Animals
 	["93545804988403"] = "jump_for_cases.lua", -- Jump for Cases
 	["131424283721618"] = "cast_for_fish.lua", -- Cast for Fish
