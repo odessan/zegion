@@ -143,7 +143,6 @@ local GAMES = {
 	["98530552628966"] = "throw_food_for_big_dragons.lua", -- Throw Food for Big Dragons
 	["98454842475541"] = "throw_powers_for_superheroes.lua", -- Throw Powers for Superheroes
 	["71238998467828"] = "bomb_for_animals.lua", -- Bomb for Animals
-
 	["90148168792537"] = "assassins_for_animals.lua", -- Assassins for Animals
 	["114009598009632"] = "cast_a_net.lua", -- Cast a Net for Sea Animals
 	["107503891174296"] = "throw_a_case_for_dumplings.lua", -- Throw a Case for Dumplings
@@ -153,6 +152,8 @@ local GAMES = {
 	["100047252348429"] = "juragan_kosan.lua", -- Juragan Kosan
 	["103805722276790"] = "arrow_a_dragon.lua", -- Arrow a Dragon
 	["83591035318004"] = "deep_ice_fishing.lua", -- Deep Ice Fishing
+	["110001648522881"] = "spear_and_hatch.lua", -- Spear and Hatch
+
 	-- dump / dump_v2 aren't here, and aren't in the repo at all: they're local tools you
 	-- paste in when you want them, not things that should fire the moment you join.
 }

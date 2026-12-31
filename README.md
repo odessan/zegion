@@ -63,6 +63,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Build a Bridge for Brainrots        | `88207898227053`  | `build_bridge_for_brainrots.lua`       |
 | Build an AI                         | `125668991074299` | `build_an_ai.lua`                      |
 | Build to Kill Zombie                | `105011592530400` | `build_to_kill_zombie.lua`             |
+| Cast a Magnet                       | `103265940798818` | `cast_a_magnet.lua`                    |
 | Cast a Net for Sea Animals          | `114009598009632` | `cast_a_net.lua`                       |
 | Cast for Fish                       | `131424283721618` | `cast_for_fish.lua`                    |
 | Cast for Sea Monster                | `92217196997060`  | `cast_for_sea_monster.lua`             |
@@ -97,6 +98,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Golf for Animals                    | `83797409483112`  | `golf_for_animals.lua`                 |
 | Knife for Animals                   | `103535523451445` | `knife_for_animals.lua`                |
 | Grow Wings                          | `135213262003668` | `grow_wings.lua`                       |
+| Jujutsu Farm                        | `117316454635032` | `jujutsu_farm.lua`                     |
 | Jump for Animals                    | `72019867952763`  | `jump_for_animals.lua`                 |
 | Jump for Cases                      | `93545804988403`  | `jump_for_cases.lua`                   |
 | Jump for SCP                        | `123724279728430` | `jump_for_scp.lua`                     |
@@ -127,6 +129,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Slash per Click                     | `101558013317432` | `slash_per_click.lua`                  |
 | Assassins Leveling                  | `120731410233153` | `assassins_leveling.lua`               |
 | Snow Shoveling Adventure            | `101893542756730` | `snow_shoveling_adventure.lua`         |
+| Spear and Hatch                     | `110001648522881` | `spear_and_hatch.lua`                  |
 | Sword Loot                          | `93239606899307`  | `sword_loot.lua`                       |
 | Sword to Loot                       | `106053668011557` | `sword_to_loot.lua`                    |
 | Swordwave Legend                    | `113220849219354` | `swordwave_legend.lua`                 |

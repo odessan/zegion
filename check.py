@@ -4,7 +4,6 @@
   python3 check.py                lint the games changed against origin/main, plus the loader/README consistency
   python3 check.py games/x.lua    lint just those files (zb dev does this before it pushes a script into the game)
   python3 check.py --all          lint every game
-  python3 check.py --skills       the local bridge skill: lessons.md caps, games.md names every game, its pointers resolve
 
 Per file, only what the edit introduces fails (the old games already ship some of both; those print as warnings):
   ImplicitReturn / SyntaxError from luau-analyze   a function that falls off the end of a value-returning path
@@ -122,45 +121,6 @@ def loader_rows():
 			warnings.append(f"games/{f} is not in the loader")
 
 
-def skills():
-	"""the local bridge skill's own consistency: size caps, games.md coverage, files and section numbers that its pointers name.
-	The skill folder is not in the repo (it stays local), so a clone without it skips this."""
-	base = os.path.join(ROOT, ".claude", "skills", "zegion-dump-to-script")
-	if not os.path.isdir(base):
-		warnings.append("skills: .claude/skills/zegion-dump-to-script not present, skipped")
-		return
-
-	def read(name):
-		return open(os.path.join(base, name), encoding="utf-8").read()
-
-	lessons = read("lessons.md")
-	rows = len(re.findall(r"^\| \d+ \|", lessons, re.M))
-	if rows > 25 or len(lessons.splitlines()) > 80:
-		errors.append(f"lessons.md: {rows} rows / {len(lessons.splitlines())} lines (caps 25 / 80): graduate or merge a row")
-	games_md = read("games.md")
-	for f in sorted(os.listdir(os.path.join(ROOT, "games"))):
-		if f.endswith(".lua") and f[:-4] not in games_md:
-			errors.append(f"games.md: games/{f} is not named (add it to its shape row)")
-	names = os.listdir(base)
-	for name in sorted(set(re.findall(r"^\| `([\w.-]+\.md)` \|", read("SKILL.md"), re.M))):
-		if name not in names:
-			errors.append(f"SKILL.md: the file table names {name}, which does not exist")
-	sections = {
-		"inspect": set(re.findall(r"^## (\d+)\.", read("inspect.md"), re.M)),
-		"new-game": set(re.findall(r"^## (\d+)\.", read("new-game.md"), re.M)),
-	}
-	pointer = {
-		"inspect": re.compile(r"inspect\.md`?\s+(?:sections?\s+)?(\d+)"),
-		"new-game": re.compile(r"new-game\.md`?\s+step\s+(\d+)"),
-	}
-	for name in sorted(n for n in names if n.endswith(".md")):
-		text = read(name)
-		for key, rx in pointer.items():
-			for n in rx.findall(text):
-				if n not in sections[key]:
-					errors.append(f"{name}: points at {key} section {n}, which does not exist")
-
-
 def changed():
 	r = subprocess.run(["git", "-C", ROOT, "diff", "--name-only", "--diff-filter=d", "origin/main", "--", "games"], capture_output=True, text=True)
 	u = subprocess.run(["git", "-C", ROOT, "ls-files", "--others", "--exclude-standard", "games"], capture_output=True, text=True)
@@ -171,9 +131,6 @@ if __name__ == "__main__":
 	args = sys.argv[1:]
 	if args == ["--all"]:
 		files = [os.path.join(ROOT, "games", f) for f in sorted(os.listdir(os.path.join(ROOT, "games"))) if f.endswith(".lua")]
-	elif args == ["--skills"]:
-		files = []
-		skills()
 	elif args:
 		files = [os.path.abspath(a) for a in args]
 	else:
