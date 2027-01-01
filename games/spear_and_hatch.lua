@@ -1,13 +1,18 @@
---[[ Spear and Hatch -- throw, train, equip, sell, buy and claim on their own (110001648522881)
+--[[ Spear and Hatch -- throw, train, equip, sell, buy and claim on their own
+     (Realm 1: 110001648522881, Realm 2 "The Corruption": 79212156924855)
 
      THROW    : perfect throws from behind the throw line, always takes the egg that earns the most
      TRAIN    : stands on your trainer pad for Throw Power
                 both on = throw this many times, then train for this many seconds, and repeat
      VOID     : spends your free x100 luck Void Spears, never a bought one
      EQUIP    : the game's own Equip Best after a catch that beats your pen
+     FUSE     : Realm 2 only: 3 of one animal + Essence become one that earns 3x
      SELL     : spare animals of the ticked rarities; locked and kept mutations are never sold
-     BUY      : spears, trainer and pen slots, the cheapest of the ticked ones first. Cash only.
+     BUY      : spears, trainer and pen slots, the cheapest of the ticked ones first. Cash (Realm 2: Essence) only.
      CLAIMS   : index, time rewards, daily reward, free spin, Hunter Guild contracts, codes
+
+     TELEPORT : a button to the other realm, through the game's own portal. However you cross,
+                the script starts again there with the same switches
 
      When the game asks you to tap an egg to keep playing, everything here waits until YOU have
      tapped it. That is its check for a person at the keyboard and this script does not answer it.
@@ -30,6 +35,17 @@
        HunterGuild "Claim", difficulty, seq. All of them work from anywhere.
      PROBED AND DEAD: throwing from the pad, a second throw while IsThrowing (Busy), ThrowTarget above your
        power (you get your highest world), gaining power away from the pad.
+     REALM 2 (read through zbridge, 2027-01-01, v108) is its own place with the same remotes and map. Different:
+       Essence / EssencePerSecond instead of Money / MoneyPerSecond, and its own pen, animals and worlds.
+       World n opens by itself at Realm2Progress.Earn[n] Essence earned in total and Unlock[n] Power (R2Seals).
+       Every ThrowTargeting call wants Realm2Progress.OptFor(player), or it answers for Realm 1.
+       Trainer: same LinenAsh "Buy", level in CorruptedLevel. Spears: CottonBison "Buy", id ("BuyBest" is the
+         Realm 1 cash shop). Trainers and spears also need their world open (Seal).
+       Fusion: 3 of one animal + Essence -> one that earns x3. ReplicatedStorage.Fusion.Ask "bag" (w = why it cannot
+         go in), then "fuse", {a, b, c = uids, tx = guid}; a keeps its look and the result comes back Locked.
+         Only near the machine ("far") and not while training ("busy"); a refusal spends nothing.
+     REALM PORTAL: DimensionCrossing.Remotes.Request "DimensionI" / "Corruption" -> {ok, ticket, mode}, then
+       Commit ticket (not at once: "ticket expired") -> Roblox teleport. Only near the portal ("too far") and only to the other realm.
      Not wired: anything for Robux (Purchase, RowanFalcon / VoidSpear "Buy", RowanThistle "buyPaid"), the
        x2 / x3 / x4 training bubbles (they check for a real tap and the server sends trap ids: tap them
        yourself, they still work while this trains), Giant Egg fights, buying guild spears, the community
@@ -54,11 +70,20 @@ local PASS_GAP = 2 -- seconds between equip / sell / buy / claim passes
 local CALL_GAP = 0.6 -- seconds between two calls of one pass; closer than that answers "Slow down"
 local REFUSED_WAIT = 60 -- leave a refused purchase or claim alone for this long
 local CALL_TIMEOUT = 6 -- a remote that has not answered by now counts as refused
+local FUSE_FRONT = 14 -- studs in front of the Fusion Machine's prompt; 26 was accepted
+local TRIP_TRIES = 3 -- trips to the portal or the Fusion Machine before giving up
+local PORTAL_FRONT = 15 -- studs in front of the realm portal; 30 was accepted, 67 was "too far"
+local TICKET_WAIT = 1.5 -- ticket -> Commit; at once it answers "ticket expired"
+local CROSS_WAIT = 75 -- for Roblox to move you after the server said yes; the game's own limit
+-- What starts again after a realm change. Always the published version, also when this copy was pasted by hand.
+local RUN_AGAIN = [[loadstring(game:HttpGet("https://raw.githubusercontent.com/odessan/Zegion/main/loader.lua?t=" .. tick()))()]]
+local REALMS = { [110001648522881] = true, [79212156924855] = true }
 local STUCK_AFTER = 90 -- seconds on one step before the log says so
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 local player = Players.LocalPlayer
 
 if getgenv and getgenv().spearHatchStop then
@@ -82,13 +107,24 @@ local MutationConfig = require(Shared.MutationConfig)
 local SpearCatalog = require(Shared.SpearCatalog)
 local TrainingConfig = require(Shared.TrainingConfig)
 local UpdateLogConfig = require(Shared.UpdateLogConfig)
+-- Realm 2 is another place with its own currency, prices and world locks. Realm 1 has neither module.
+local Progress = Shared:FindFirstChild("Realm2Progress") and require(Shared.Realm2Progress)
+local realm2 = Progress and Progress.Active() or false
+local EssenceConfig = realm2 and require(Shared.EssenceConfig)
+local FusionConfig = realm2 and require(Shared.FusionConfig)
+local CASH = realm2 and "Essence" or "Money"
+local RATE = realm2 and "EssencePerSecond" or "MoneyPerSecond"
+local function realmOpt()
+	return realm2 and Progress.OptFor(player) or nil
+end
 
 local running = true
 local on = {} -- toggle idx -> state
 local sellRarity, keepMutation = {}, {} -- name -> true
 local world = 0 -- 0 = the highest one your power reaches
 local throwCount, trainSeconds = 20, 60
-local stats = { thrown = 0, perfect = 0, best = 0, sold = 0, earned = 0 }
+local crossing = false -- the realm button sets it, the farm thread does the trip
+local stats = { thrown = 0, perfect = 0, best = 0, sold = 0, earned = 0, fused = 0 }
 local pending = {} -- loop threads leave notes here, the Heartbeat drains them
 local conns = {}
 local mark, markAt = "idle", os.clock()
@@ -124,6 +160,9 @@ local function fmt(n)
 	return (i == 1 and "%.0f%s" or "%.2f%s"):format(n, units[i])
 end
 assert(fmt(999) == "999" and fmt(2600000) == "2.60M")
+local function price(n)
+	return (realm2 and "" or "$") .. fmt(n) .. (realm2 and " Essence" or "")
+end
 
 -- An Obsidian multi dropdown hands back a map, a saved config may hand back a list.
 local function ticked(picked, set)
@@ -142,8 +181,9 @@ assert(ticked({ Rare = true, Epic = false }, {}).Rare and ticked({ "Epic" }, {})
 -- InvokeServer with a deadline: a call the server never answers must not park a loop.
 local function call(name, ...)
 	local args, reply = table.pack(...), nil
+	local remote = typeof(name) == "Instance" and name or R[name]
 	task.spawn(function()
-		reply = table.pack(pcall(R[name].InvokeServer, R[name], table.unpack(args, 1, args.n)))
+		reply = table.pack(pcall(remote.InvokeServer, remote, table.unpack(args, 1, args.n)))
 	end)
 	local t0 = os.clock()
 	while not reply and os.clock() - t0 < CALL_TIMEOUT do
@@ -186,6 +226,8 @@ local function paused()
 		return "waiting for the Giant Egg fight"
 	elseif attr("AdminEventLocked") or ReplicatedStorage:GetAttribute("EventThrowLock") == true then
 		return "waiting for the event"
+	elseif attr("CrossingArrival") then
+		return "arriving"
 	end
 	return nil
 end
@@ -252,7 +294,7 @@ end))
 local ownTarget = num("ThrowTarget") -- the player's own world pick, put back at stop
 local sentTarget = ownTarget
 local function setTarget(order)
-	if order ~= 0 and not ThrowTargeting.IsValidTarget(num("Power"), order) then
+	if order ~= 0 and not ThrowTargeting.IsValidTarget(num("Power"), order, realmOpt()) then
 		order = 0
 	end
 	if order ~= sentTarget then
@@ -307,6 +349,29 @@ local function finishThrow()
 	end
 end
 
+local function stopTraining()
+	if attr("IsTraining") == true then
+		R.TrainingStop:FireServer()
+		waitFor(1.5, function()
+			return attr("IsTraining") ~= true
+		end)
+	end
+end
+
+-- The first hop off the trainer pad was once undone, so a trip that starts there gets more than one try.
+local function leaveFor(target)
+	for try = 1, TRIP_TRIES do
+		stopTraining()
+		if goTo(target) then
+			return true
+		elseif not running then
+			break
+		end
+		print(("[spear] hop undone, try %d, training %s"):format(try, tostring(attr("IsTraining"))))
+	end
+	return false
+end
+
 local refusals = 0 -- in a row
 local place = 0 -- x on the throw line the server gave us last
 local function throwOnce()
@@ -314,12 +379,7 @@ local function throwOnce()
 	if attr("IsThrowing") == true then
 		finishThrow()
 	end
-	if attr("IsTraining") == true then
-		R.TrainingStop:FireServer()
-		waitFor(1.5, function()
-			return attr("IsTraining") ~= true
-		end)
-	end
+	stopTraining()
 	-- The place on the line is the server's to give: with somebody on the middle it answers another x.
 	-- Claimed after arriving: one claimed from the trainer pad was refused at the line.
 	local spot = throwSpot(place)
@@ -378,7 +438,7 @@ local function throwOnce()
 	stats.perfect += throw.Perfect and 1 or 0
 	stats.best = math.max(stats.best, income)
 	local name = tostring(mutation.Name or got and got.Name)
-	print(("[spear] threw %d: %s, %s, $%s/s%s"):format(stats.thrown, tostring(throw.ZoneId), name, fmt(income), void and ", VOID" or ""))
+	print(("[spear] threw %d: %s, %s, %s/s%s"):format(stats.thrown, tostring(throw.ZoneId), name, price(income), void and ", VOID" or ""))
 	note("caught " .. name)
 
 	step("landing")
@@ -391,7 +451,7 @@ end
 local function trainFor(seconds)
 	step("to the pad")
 	local before, t0, idle = num("Power"), os.clock(), 0
-	while running and on.Train and not paused() and os.clock() - t0 < seconds do
+	while running and on.Train and not crossing and not paused() and os.clock() - t0 < seconds do
 		if attr("IsTraining") == true then
 			idle = 0
 		elseif idle == 0 or os.clock() - idle > PAD_WAIT then
@@ -418,14 +478,253 @@ local function trainFor(seconds)
 	end
 end
 
+-- animals --------------------------------------------------------------------
+local function incomeOf(pet)
+	local info = PetConfig.Get(pet.Value)
+	if info and realm2 then
+		return PetConfig.GetInstanceDisplayMoneyPerSecond(info, pet:GetAttribute("Size"), pet:GetAttribute("Visual"),
+			player, nil, pet:GetAttribute("Fusion")), info
+	end
+	return info and MutationConfig.Apply(info.Income, pet:GetAttribute("Size"), pet:GetAttribute("Visual")) or 0, info
+end
+
+-- The unplaced animals, the worst income in the pen, and whether the pen is full.
+local function look()
+	local inventory = player:FindFirstChild("PetInventory")
+	local placed = {}
+	for _, uid in string.split(attr("PlacedPets") or "", ",") do
+		placed[uid] = true
+	end
+	local spare, worst, count = {}, math.huge, 0
+	for _, pet in inventory and inventory:GetChildren() or {} do
+		local income, info = incomeOf(pet)
+		if placed[pet.Name] then
+			count += 1
+			worst = math.min(worst, income)
+		elseif info then
+			table.insert(spare, { pet = pet, income = income, rarity = info.Rarity })
+		end
+	end
+	return spare, worst, count >= PlotConfig.Tier(num("PlotLevel")).Slots
+end
+
+-- Species this player has fused before. Each new one counts towards a permanent Power / flight bonus.
+local function fusedSpecies()
+	local ok, state = pcall(HttpService.JSONDecode, HttpService, attr("Fusion") or "{}")
+	local done = {}
+	for _, index in ok and type(state) == "table" and state.d or {} do
+		done[FusionConfig.Species[index] or index] = true
+	end
+	return done
+end
+
+-- Worth three animals: a species never fused, or a result that would earn a place in the pen.
+local function worthFusing(species, income, done, worst, full)
+	return FusionConfig.Order[species] ~= nil
+		and (not done[species] or not full or income * FusionConfig.Income > worst)
+end
+
+local function equipBest()
+	local spare, worst, full = look()
+	local better = false
+	for _, s in spare do
+		better = better or not full or s.income > worst
+	end
+	if not better then
+		return
+	end
+	local before = num(RATE)
+	local reply = call("BeaconTundra", "EquipBest", nil, false)
+	if type(reply) == "table" and reply.ok then
+		task.wait(1)
+		print(("[spear] equipped best: %s/s -> %s/s"):format(price(before), price(num(RATE))))
+	elseif type(reply) ~= "table" or not reply.busy then
+		bench("equip best", why(reply))
+	end
+	task.wait(CALL_GAP)
+end
+
+local function sellSpare()
+	local spare, worst, full = look()
+	if not full then
+		return
+	end
+	local uids, saved = {}, {}
+	local done = on.Fuse and fusedSpecies()
+	for _, s in spare do
+		local pet = s.pet
+		local species = pet.Value
+		if done and (saved[species] or 0) < 3 and worthFusing(species, s.income, done, worst, full) then
+			saved[species] = (saved[species] or 0) + 1 -- up to three wait for the Fusion Machine
+		elseif sellRarity[s.rarity] and s.income <= worst and pet:GetAttribute("Locked") ~= true
+			and pet:GetAttribute("Fusion") == nil -- a fused one cost three animals and Essence
+			and not keepMutation[pet:GetAttribute("Visual") or "Normal"] and attr("CarriedPetUid") ~= pet.Name then
+			table.insert(uids, pet.Name)
+		end
+	end
+	if #uids == 0 then
+		return
+	end
+	local reply = call("BeaconTundra", "SellMany", uids, true, #uids)
+	if type(reply) == "table" and reply.ok then
+		stats.sold += #uids
+		stats.earned += tonumber(reply.total) or 0
+		print(("[spear] sold %d for %s"):format(#uids, price(tonumber(reply.total) or 0)))
+	elseif type(reply) ~= "table" or not reply.busy then
+		bench("sell", why(reply))
+	end
+	task.wait(CALL_GAP)
+end
+
+-- fuse (Realm 2) --------------------------------------------------------------
+local unfusable = {} -- uid -> true: bought, event or gifted animals, which only the server can tell apart
+
+-- The best-earning trio you can pay for: the best one keeps its look, the two worst go in with it.
+local function nextFusion()
+	local inventory = player:FindFirstChild("PetInventory")
+	local groups = {}
+	for _, pet in inventory and inventory:GetChildren() or {} do
+		if FusionConfig.Order[pet.Value] and pet:GetAttribute("Fusion") == nil and pet:GetAttribute("Locked") ~= true
+			and not unfusable[pet.Name] and attr("CarriedPetUid") ~= pet.Name then
+			groups[pet.Value] = groups[pet.Value] or {}
+			table.insert(groups[pet.Value], { pet = pet, income = (incomeOf(pet)) })
+		end
+	end
+	local done = fusedSpecies()
+	local _, worst, full = look()
+	local pick
+	for species, list in groups do
+		if #list >= 3 and FusionConfig.Cost(species) <= num(CASH) and ready("fuse " .. species) then
+			table.sort(list, function(a, b)
+				return a.income > b.income
+			end)
+			local trio = { list[1].pet }
+			for i = #list, 2, -1 do
+				local pet = list[i].pet
+				if #trio < 3 and not keepMutation[pet:GetAttribute("Visual") or "Normal"] then
+					table.insert(trio, pet)
+				end
+			end
+			if #trio == 3 and worthFusing(species, list[1].income, done, worst, full)
+				and (not pick or list[1].income > pick.income) then
+				pick = { species = species, trio = trio, income = list[1].income }
+			end
+		end
+	end
+	return pick
+end
+
+local function fuseOnce(pick)
+	step("fuse")
+	local Ask = ReplicatedStorage.Fusion.Ask
+	local bag = call(Ask, "bag")
+	for _, item in type(bag) == "table" and bag.list or {} do
+		if item.w and item.w ~= "placed" then
+			unfusable[item.u] = item.w ~= "carried" and item.w ~= "locked" or nil -- those two can change
+		end
+	end
+	for _, pet in pick.trio do
+		if unfusable[pet.Name] then
+			return -- the next pass picks another trio
+		end
+	end
+	local lobby = workspace.Map:FindFirstChild("Lobby")
+	local machine = lobby and lobby:FindFirstChild("FusionMachine")
+	local prompt = workspace.Effects:FindFirstChild("FusionPrompt")
+	local root = rootPart()
+	if not (machine and prompt and root) then
+		bench("fuse " .. pick.species, "the Fusion Machine is not loaded")
+		return
+	end
+	local front = ((prompt.Position - machine:GetPivot().Position) * Vector3.new(1, 0, 1)).Unit
+	local spot = prompt.Position + front * FUSE_FRONT
+	if not leaveFor(Vector3.new(spot.X, MapConfig.LobbyY + 3, spot.Z)) then
+		bench("fuse " .. pick.species, "cannot reach the Fusion Machine")
+		return
+	end
+	if not (running and on.Fuse) or paused() then
+		return
+	end
+	local name = tostring(PetConfig.Get(pick.species).DisplayName)
+	local ids = { a = pick.trio[1].Name, b = pick.trio[2].Name, c = pick.trio[3].Name }
+	ids.tx = HttpService:GenerateGUID(false)
+	local reply = call(Ask, "fuse", ids)
+	if type(reply) == "table" and reply.again then
+		task.wait(CALL_GAP)
+		reply = call(Ask, "fuse", ids) -- same tx: the server sees one order, not two
+	end
+	if type(reply) == "table" and reply.ok then
+		stats.fused += 1
+		note("fused " .. name)
+		print(("[spear] fused 3 %s: %s/s -> %s/s"):format(name, price(pick.income), price(pick.income * FusionConfig.Income)))
+	else
+		bench("fuse " .. pick.species, why(reply))
+	end
+	task.wait(CALL_GAP)
+end
+
+-- realm ----------------------------------------------------------------------
+local OTHER = realm2 and { id = "DimensionI", model = "DimensionIPortal", name = "Realm 1" }
+	or { id = "Corruption", model = "CorruptionPortal", name = "Realm 2" }
+
+-- The game's own portal trip without the cutscene. Returns why it did not happen.
+local function crossRealm()
+	step("cross")
+	note("going to " .. OTHER.name)
+	local lobby = workspace.Map:FindFirstChild("Lobby")
+	local portal = lobby and lobby:FindFirstChild(OTHER.model)
+	local middle = throwSpot(0)
+	if not (portal and middle) then
+		return "the portal is not loaded"
+	end
+	local at = portal:GetPivot().Position
+	local spot = at + ((middle - at) * Vector3.new(1, 0, 1)).Unit * PORTAL_FRONT
+	if not leaveFor(Vector3.new(spot.X, MapConfig.LobbyY + 3, spot.Z)) then
+		return "cannot reach the portal"
+	end
+	local remotes = ReplicatedStorage.DimensionCrossing.Remotes
+	local ticket = call(remotes.Request, OTHER.id)
+	if type(ticket) ~= "table" or not ticket.ok then
+		return why(ticket)
+	end
+	task.wait(TICKET_WAIT)
+	if not running then
+		return "stopped"
+	end
+	local failed = attr("CrossingFailed")
+	local reply = call(remotes.Commit, ticket.ticket)
+	if type(reply) == "table" and not reply.ok then
+		return why(reply)
+	end
+	print("[spear] crossing to " .. OTHER.name)
+	waitFor(CROSS_WAIT, function()
+		return attr("CrossingFailed") ~= failed
+	end)
+	return "the crossing did not complete"
+end
+
+-- The one thread that moves the character.
 task.spawn(function()
 	local thrown = 0
 	while running do
 		local reason = paused()
-		if reason and (on.Throw or on.Train) then
+		local fusion = on.Fuse and not reason and attr("IsThrowing") ~= true and nextFusion()
+		if reason and (on.Throw or on.Train or on.Fuse or crossing) then
 			step("paused")
 			note(reason)
 			task.wait(0.5)
+		elseif crossing then
+			local ok, problem = pcall(crossRealm)
+			crossing = false
+			if running then
+				note(OTHER.name .. ": " .. tostring(problem))
+				warn(("[spear] %s failed: %s"):format(OTHER.name, tostring(problem)), ok)
+			end
+		elseif fusion then
+			local ok, err = pcall(fuseOnce, fusion)
+			if not ok then
+				bench("fuse " .. fusion.species, tostring(err))
+			end
 		elseif on.Throw and (not on.Train or thrown < throwCount) then
 			local ok, result = pcall(throwOnce)
 			if not ok then
@@ -450,86 +749,29 @@ task.spawn(function()
 	end
 end)
 
--- animals --------------------------------------------------------------------
-local function incomeOf(pet)
-	local info = PetConfig.Get(pet.Value)
-	return info and MutationConfig.Apply(info.Income, pet:GetAttribute("Size"), pet:GetAttribute("Visual")) or 0, info
-end
-
--- The unplaced animals, the worst income in the pen, and whether the pen is full.
-local function look()
-	local inventory = player:FindFirstChild("PetInventory")
-	local placed = {}
-	for _, uid in string.split(attr("PlacedPets") or "", ",") do
-		placed[uid] = true
-	end
-	local spare, worst, count = {}, math.huge, 0
-	for _, pet in inventory and inventory:GetChildren() or {} do
-		local income, info = incomeOf(pet)
-		if placed[pet.Name] then
-			count += 1
-			worst = math.min(worst, income)
-		elseif info then
-			table.insert(spare, { pet = pet, income = income, rarity = info.Rarity })
-		end
-	end
-	return spare, worst, count >= PlotConfig.Tier(num("PlotLevel")).Slots
-end
-
-local function equipBest()
-	local spare, worst, full = look()
-	local better = false
-	for _, s in spare do
-		better = better or not full or s.income > worst
-	end
-	if not better then
-		return
-	end
-	local before = num("MoneyPerSecond")
-	local reply = call("BeaconTundra", "EquipBest", nil, false)
-	if type(reply) == "table" and reply.ok then
-		task.wait(1)
-		print(("[spear] equipped best: $%s/s -> $%s/s"):format(fmt(before), fmt(num("MoneyPerSecond"))))
-	elseif type(reply) ~= "table" or not reply.busy then
-		bench("equip best", why(reply))
-	end
-	task.wait(CALL_GAP)
-end
-
-local function sellSpare()
-	local spare, worst, full = look()
-	if not full then
-		return
-	end
-	local uids = {}
-	for _, s in spare do
-		local pet = s.pet
-		if sellRarity[s.rarity] and s.income <= worst and pet:GetAttribute("Locked") ~= true
-			and not keepMutation[pet:GetAttribute("Visual") or "Normal"] and attr("CarriedPetUid") ~= pet.Name then
-			table.insert(uids, pet.Name)
-		end
-	end
-	if #uids == 0 then
-		return
-	end
-	local reply = call("BeaconTundra", "SellMany", uids, true, #uids)
-	if type(reply) == "table" and reply.ok then
-		stats.sold += #uids
-		stats.earned += tonumber(reply.total) or 0
-		print(("[spear] sold %d for $%s"):format(#uids, fmt(tonumber(reply.total) or 0)))
-	elseif type(reply) ~= "table" or not reply.busy then
-		bench("sell", why(reply))
-	end
-	task.wait(CALL_GAP)
-end
-
 -- buy ------------------------------------------------------------------------
 local function ownedSpear(id)
 	local owned = player:FindFirstChild("OwnedSpears")
 	return owned ~= nil and owned:FindFirstChild(id) ~= nil
 end
 
+-- Realm 2: the spears of open worlds that beat every spear you own, weakest first.
+local function corruptedSpears()
+	local best = math.max(SpearCatalog.BestStandardLuck(ownedSpear), SpearCatalog.BestCorruptedLuck(ownedSpear))
+	local list = {}
+	for _, spear in SpearCatalog.CorruptedList do
+		if spear.Luck > best and spear.Seal <= Progress.SealsOf(player) then
+			table.insert(list, spear)
+		end
+	end
+	return list
+end
+
 local function nextSpearPrice()
+	if realm2 then
+		local spear = corruptedSpears()[1]
+		return spear and spear.EssencePrice
+	end
 	local best = 0
 	for _, spear in SpearCatalog.List do
 		if ownedSpear(spear.Id) then
@@ -546,7 +788,17 @@ end
 
 local function buySpear()
 	local held = attr("EquippedSpearId")
-	local reply = call("CottonBison", "BuyBest")
+	local reply, want
+	if realm2 then
+		for _, spear in corruptedSpears() do
+			if spear.EssencePrice <= num(CASH) then
+				want = spear.Id
+			end
+		end
+		reply = call("CottonBison", "Buy", want)
+	else
+		reply = call("CottonBison", "BuyBest")
+	end
 	if type(reply) ~= "table" or not reply.ok then
 		return false, why(reply)
 	end
@@ -555,9 +807,14 @@ local function buySpear()
 		if spear.Id == held then
 			task.wait(CALL_GAP)
 			call("CottonBison", "Equip", held)
+			want = nil
 		end
 	end
-	return true, tostring(reply.equipped)
+	if want and attr("EquippedSpearId") ~= want then
+		task.wait(CALL_GAP)
+		call("CottonBison", "Equip", want)
+	end
+	return true, tostring(want or reply.equipped or attr("EquippedSpearId"))
 end
 
 local PURCHASES = {
@@ -565,6 +822,10 @@ local PURCHASES = {
 	{
 		key = "Trainer",
 		price = function()
+			if realm2 then
+				local trainer = Progress.Trainers[Progress.TrainerOf(player) + 1]
+				return trainer and trainer.Seal <= Progress.SealsOf(player) and trainer.Cost or nil
+			end
 			local machine = TrainingConfig.GetNextMachine(num("MachineLevel"))
 			return machine and machine.Cost
 		end,
@@ -577,7 +838,10 @@ local PURCHASES = {
 		key = "Pen",
 		price = function()
 			local level = num("PlotLevel")
-			return level < PlotConfig.ReleasedMax() and PlotConfig.Tier(level + 1).Cost or nil
+			if level >= PlotConfig.ReleasedMax() then
+				return nil
+			end
+			return realm2 and EssenceConfig.PlotCostFor(level + 1) or PlotConfig.Tier(level + 1).Cost
 		end,
 		buy = function()
 			local level = num("PlotLevel")
@@ -594,12 +858,12 @@ local PURCHASES = {
 local function buyNext()
 	local pick, cost
 	for _, item in PURCHASES do
-		local price = on[item.key] and ready(item.key) and item.price()
-		if price and (not cost or price < cost) then
-			pick, cost = item, price
+		local asked = on[item.key] and ready(item.key) and item.price()
+		if asked and (not cost or asked < cost) then
+			pick, cost = item, asked
 		end
 	end
-	if not pick or num("Money") < cost then
+	if not pick or num(CASH) < cost then
 		return
 	end
 	local ok, detail = pick.buy()
@@ -798,6 +1062,9 @@ Farm:AddLabel("With both on it throws a round, trains a round, and repeats.", tr
 
 local Animals = Tab:AddLeftGroupbox("Your animals", "paw-print")
 toggle(Animals, "Equip", "Equip best", "Puts your best earners in the pen after a catch that beats it.")
+if realm2 then
+	toggle(Animals, "Fuse", "Auto fuse", "Turns 3 of one animal plus Essence into one that earns 3x. The best one keeps its look; the other two are never a mutation you keep. Cannot be undone.")
+end
 toggle(Animals, "Sell", "Auto sell", "Sells spare animals of the ticked rarities. Cannot be undone.")
 local rarityNames, mutationNames, keepDefault = {}, {}, {}
 for name in EconomyConfig.Rarity.Order do
@@ -836,6 +1103,13 @@ Rewards:AddButton({
 })
 
 local Misc = Tab:AddRightGroupbox("Other", "settings")
+Misc:AddButton({
+	Text = "Teleport to " .. OTHER.name,
+	Tooltip = "Goes through the realm portal once the current throw is done. The script starts again there with the same switches.",
+	Func = function()
+		crossing = true
+	end,
+})
 toggle(Misc, "AntiAfk", "Anti-AFK", "Stops Roblox from kicking you after 20 idle minutes.", true)
 
 local nowNote, nextStrip, asked = "idle", 0, false
@@ -857,14 +1131,23 @@ table.insert(conns, RunService.Heartbeat:Connect(function()
 	end
 	asked = asking
 	local power = num("Power")
-	local zone = ZoneConfig.Zones[ThrowTargeting.ReachOrder(power)]
+	local zone = ZoneConfig.Zones[ThrowTargeting.ReachOrder(power, realmOpt())]
+	local goal = "all open"
+	if realm2 then
+		local order, earn, need = Progress.NextSeal(Progress.SealsOf(player))
+		if order then
+			goal = ("%s: %s/%s earned, %s/%s power"):format(ZoneConfig.Zones[order].DisplayName,
+				fmt(num("EssenceEarned")), fmt(earn), fmt(power), fmt(need))
+		end
+	end
 	pcall(Window.SetStatus, Window, {
-		{ "Cash", ("$%s (+%s/s)"):format(fmt(num("Money")), fmt(num("MoneyPerSecond"))) },
+		{ realm2 and "Essence" or "Cash", ("%s%s (+%s/s)"):format(realm2 and "" or "$", fmt(num(CASH)), fmt(num(RATE))) },
 		{ "Power", ("%s, %s"):format(fmt(power), zone.DisplayName) },
 		{ "Thrown", ("%d (%d perfect)"):format(stats.thrown, stats.perfect) },
-		{ "Best", "$" .. fmt(stats.best) .. "/s" },
-		{ "Sold", ("%d ($%s)"):format(stats.sold, fmt(stats.earned)) },
+		{ "Best", price(stats.best) .. "/s" },
+		{ "Sold", ("%d (%s)"):format(stats.sold, price(stats.earned)) },
 		{ "Now", asking and "tap the egg the game is asking for" or nowNote },
+		realm2 and { "Next world", ("%s (fused %d)"):format(goal, stats.fused) } or nil, -- last: a nil in the middle would cut the list
 	})
 end))
 
@@ -884,6 +1167,45 @@ end))
 
 -- last, so the autoload finds every control
 Window:AddSettingsTab("SpearAndHatch", {})
+
+-- carry ----------------------------------------------------------------------
+-- A realm is its own Roblox place, so the trip ends every script. The executor starts this one again on
+-- arrival with the same switches, whether the button or the player used the portal.
+local carried = {} -- the switches of the last realm; Auto fuse has none in Realm 1 but must survive the visit
+local queueNext = queue_on_teleport or queueonteleport
+local queued = false
+table.insert(conns, player.OnTeleport:Connect(function(_, place)
+	if queued or not queueNext or not REALMS[place] then
+		return
+	end
+	queued = true
+	for idx, value in on do
+		carried[idx] = value
+	end
+	local state = HttpService:JSONEncode({
+		on = carried,
+		options = { ThrowCount = throwCount, TrainSeconds = trainSeconds, SellRarity = sellRarity, KeepMutation = keepMutation },
+	})
+	queueNext(("getgenv().spearHatchCarry = %q\nif not game:IsLoaded() then game.Loaded:Wait() end\n%s"):format(state, RUN_AGAIN))
+end))
+
+local carry = getgenv().spearHatchCarry
+getgenv().spearHatchCarry = nil
+if carry then
+	local ok, err = pcall(function()
+		local state = HttpService:JSONDecode(carry)
+		carried = state.on
+		for idx, value in state.options do -- before the switches: Auto sell must not start on the default lists
+			Library.Options[idx]:SetValue(value)
+		end
+		for idx, value in state.on do
+			if Library.Toggles[idx] then
+				Library.Toggles[idx]:SetValue(value)
+			end
+		end
+	end)
+	print("[spear] back after the realm change" .. (ok and "" or ", switches lost: " .. tostring(err)))
+end
 
 -- close ----------------------------------------------------------------------
 local function stopAll()

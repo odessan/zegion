@@ -131,6 +131,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Assassins Leveling                  | `120731410233153` | `assassins_leveling.lua`               |
 | Snow Shoveling Adventure            | `101893542756730` | `snow_shoveling_adventure.lua`         |
 | Spear and Hatch                     | `110001648522881` | `spear_and_hatch.lua`                  |
+| Spear and Hatch, Realm 2            | `79212156924855`  | `spear_and_hatch.lua`                  |
 | Sword Loot                          | `93239606899307`  | `sword_loot.lua`                       |
 | Sword to Loot                       | `106053668011557` | `sword_to_loot.lua`                    |
 | Swordwave Legend                    | `113220849219354` | `swordwave_legend.lua`                 |
