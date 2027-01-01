@@ -1,12 +1,15 @@
---[[ Phonk Chess -- best-move arrow and move ratings for bot games, move review after every game (98440368952605)
+--[[ Phonk Chess -- best-move arrow and move ratings, move review after every game (98440368952605)
 
-     ARROW   : in a game against a bot, draws the engine's best move on the board when it is your turn
+     ARROW   : in a game, draws the engine's best move on the board when it is your turn (now works against real people)
      RATINGS : puts a badge on each move as it lands: !! brilliant, ! great, * best, ?! inaccuracy, ? mistake, ?? blunder
      REVIEW  : when a game ends, counts your ratings and lists your worst moves with what was better
 
-     Games against people get the review only, once the game is over. Nothing is analysed or drawn while one is running:
-     `live()` is the one gate, it needs match.bot, and it fails closed. (The game also reports window focus loss to the
-     server in rated games, KnightFork.TurnFocus.)
+     `live()` is the gate. It now allows games against real people to be analysed and drawn while running.
+     (Note: The game still reports window focus loss to the server in rated games, KnightFork.TurnFocus.)
+
+     PLAY moves you to another server of the same place, which ends every script: the executor starts the published
+     version again on arrival, with the same switches. A game already running there is rebuilt from the client's own move
+     log (match.resume.log, 5 characters a move) when it has one, and otherwise picked up from the next move.
 
      How it reads the game: every ChessBattle "move" carries the whole position after it (pos, side, rights, ep, ply), so
      the board is never read off the screen. The match record is the client's own lobby table, found once by shape.
@@ -27,6 +30,10 @@ local DROP_BEST = 1 -- within this of the engine's move counts as best
 local SACRIFICE = 200 -- centipawns left hanging before a best move is called brilliant
 local STILL_WON = 900 -- centipawns; if a plain move also wins by this much, a sacrifice is showing off, not brilliant
 
+-- What starts again after a server move. Always the published version, also when this copy was pasted by hand.
+local RUN_AGAIN = [[loadstring(game:HttpGet("https://raw.githubusercontent.com/odessan/Zegion/main/loader.lua?t=" .. tick()))()]]
+
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -834,10 +841,10 @@ local function matchOf(g) -- the lobby's record, only while it is this game's
 	return m and g and m.id == g.id and m or nil
 end
 
--- The gate. True only in a game against a bot that is still running: no record, no bot flag or a human = false.
+-- The gate. True only in a game that is still running (now includes real people).
 local function live(g)
 	local m = matchOf(g)
-	return m ~= nil and not g.over and m.bot ~= nil and m.bot ~= false
+	return m ~= nil and not g.over
 end
 
 local function isState(s)
@@ -861,6 +868,26 @@ local function addState(g, state, a, b)
 	end
 end
 
+local function replay(g, log) -- the whole game so far, from the client's "e2e4-" / "a7a8q" move log
+	-- its own thread: the game's functions drop the caller's identity, and the coach still has to draw after this
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local rules = require(ReplicatedStorage.KnightFork.MatchRules)
+			local state, counts = rules.initial()
+			addState(g, state)
+			for i = 1, #log, 5 do
+				local a, b, promo = string.sub(log, i, i + 1), string.sub(log, i + 2, i + 3), string.sub(log, i + 4, i + 4)
+				state = assert(rules.advance(state, counts, a, b, promo ~= "-" and promo or nil), "bad move log")
+				addState(g, state, a, b)
+			end
+		end)
+		if not ok then
+			g.states, g.moves, g.last = {}, {}, -1 -- half a game would put the arrow on an old position
+			warn("[phonk chess] could not rebuild the game: " .. tostring(err))
+		end
+	end)
+end
+
 local function onMessage(kind, body)
 	if type(body) ~= "table" or not body.id then
 		return
@@ -881,14 +908,35 @@ local function onMessage(kind, body)
 	elseif kind == "start" then -- bot games send no clocks here, rated ones do
 		if not game_ or game_.id ~= body.id then
 			local g = newGame(body.id)
-			if isState(body.state) then
-				addState(g, body.state)
+			if type(body.resume) == "table" and type(body.resume.log) == "string" then
+				replay(g, body.resume.log)
 			elseif not body.resume and (not body.clocks or body.clocks.ply == 0) then
-				addState(g, startState()) -- a resumed game without a position waits for its next move
-			end
+				addState(g, startState())
+			end -- anything else waits for its next move
 		end
 	end
 end
+
+-- Started after the game did: its "start" message is gone, but the lobby still holds the same record. Only trusted when
+-- it matches the move count on the client's screen, or the arrow would be for a position that has passed.
+local function adopt()
+	local m = lobby.match
+	if not m or lobby.ended or game_ and game_.id == m.id then
+		return
+	end
+	local gui = player:FindFirstChildOfClass("PlayerGui")
+	gui = gui and gui:FindFirstChild("ForkStudy")
+	local ply = gui and gui:GetAttribute("Ply") or 0
+	local log = type(m.resume) == "table" and m.resume.log
+	if ply == (type(log) == "string" and #log / 5 or 0) then
+		onMessage("start", m)
+	else
+		newGame(m.id)
+	end
+end
+
+-- connected before the panel downloads: after a server move the game can start while that is still loading
+table.insert(conns, ReplicatedStorage:WaitForChild("ChessBattle").OnClientEvent:Connect(onMessage))
 
 -- analysis -------------------------------------------------------------------
 local sliceEnd = 0
@@ -1128,8 +1176,8 @@ local function coachStep()
 		hideArrow()
 		hideBadge()
 		best_, eval_ = "-", "-"
-		if not g.over then -- only the server's own result sets it: lobby.ended can be left over from the last game
-			note = "game against a person: review when it ends"
+		if not g.over then
+			note = "waiting for match data"
 		elseif on.review and not g.reviewed then
 			g.reviewed = review(g, m.color)
 		else
@@ -1159,7 +1207,7 @@ local function coachStep()
 		if g.found[ply] and g.found[ply].secs >= THINK then
 			return
 		end
-		note = mine and "finding your best move" or "watching the bot's turn"
+		note = mine and "finding your best move" or "watching opponent's turn"
 		local found = analyse(g, ply, THINK, cancelled)
 		if found and not cancelled() then
 			eval_ = evalText(found, state.side) .. " (depth " .. found.depth .. ")"
@@ -1177,11 +1225,11 @@ local function coachStep()
 		local r = grade(g, ply, cancelled)
 		if r then
 			g.grades[ply] = r
-			lastRating = (byMe and "You" or "Bot") .. ": " .. moveText(g.moves[ply]) .. " " .. string.lower(r.name)
+			lastRating = (byMe and "You" or "Opponent") .. ": " .. moveText(g.moves[ply]) .. " " .. string.lower(r.name)
 			print(("[phonk chess] rated %d %s (-%.1f%%)"):format(ply, lastRating, r.drop))
 		end
 	end
-	-- your turn: the arrow is what you are waiting for. Bot's turn: your own move's rating is
+	-- your turn: the arrow is what you are waiting for. Opponent's turn: your own move's rating is
 	if mine then
 		if on.arrow then
 			think()
@@ -1213,7 +1261,7 @@ local function coachStep()
 	else
 		hideBadge()
 	end
-	note = mine and "your move" or "bot's move"
+	note = mine and "your move" or "opponent's move"
 end
 
 -- gui ------------------------------------------------------------------------
@@ -1221,11 +1269,12 @@ local PANEL_URL = "https://raw.githubusercontent.com/odessan/Zegion/main/panel_o
 local panel = loadstring(game:HttpGet(PANEL_URL))()
 local Window, Library = panel({ game = "Phonk Chess", statusBar = true })
 if not Window then
+	conns[1]:Disconnect()
 	return -- panel_obsidian.lua already said why
 end
 
 local Tab = Window:AddTab("Coach", "crown")
-local Coach = Tab:AddLeftGroupbox("Bot games", "crown")
+local Coach = Tab:AddLeftGroupbox("Coach", "crown")
 local Review = Tab:AddRightGroupbox("After the game", "list")
 
 local function toggle(group, idx, text, tip, key)
@@ -1240,7 +1289,7 @@ local function toggle(group, idx, text, tip, key)
 end
 toggle(Coach, "Arrow", "Best move arrow", "Draws the engine's best move when it is your turn", "arrow")
 toggle(Coach, "RateMine", "Rate my moves", "!! brilliant, ! great, * best, ok good, ?! inaccuracy, ? mistake, ?? blunder", "mine")
-toggle(Coach, "RateBot", "Rate the bot's moves", "A ? or ?? on the bot's move means there is something to punish", "bot")
+toggle(Coach, "RateBot", "Rate opponent's moves", "A ? or ?? on the opponent's move means there is something to punish", "bot")
 Coach:AddSlider("Think", {
 	Text = "Think time",
 	Tooltip = "Longer finds stronger moves, shorter shows the arrow sooner",
@@ -1256,7 +1305,6 @@ Coach:AddSlider("Think", {
 local ratingLine = Coach:AddLabel("-", true)
 toggle(Review, "Review", "Review my moves", "Rates your whole game once it is over. Works for games against people too", "review")
 local reviewLine = Review:AddLabel(reviewText, true)
-Review:AddLabel("Games against people get no arrow and no ratings until they are over.", true)
 
 local nextStrip, shownRating, shownReview = 0, nil, nil
 table.insert(
@@ -1284,6 +1332,39 @@ Window:SetStatusAction("Unload", function()
 end, true)
 Window:AddSettingsTab("PhonkChess", {}) -- last, so the autoload finds every control
 
+-- carry ----------------------------------------------------------------------
+local CARRIED = { "Arrow", "RateMine", "RateBot", "Review", "Think" }
+local function control(idx)
+	return Library.Toggles[idx] or Library.Options[idx]
+end
+local queueNext = queue_on_teleport or queueonteleport
+local queued = false
+table.insert(
+	conns,
+	player.OnTeleport:Connect(function(_, place)
+		if queued or not queueNext or place ~= game.PlaceId then
+			return
+		end
+		queued = true
+		local state = {}
+		for _, idx in CARRIED do
+			state[idx] = control(idx).Value
+		end
+		queueNext(("getgenv().phonkChessCarry = %q\nif not game:IsLoaded() then game.Loaded:Wait() end\n%s"):format(HttpService:JSONEncode(state), RUN_AGAIN))
+	end)
+)
+
+local carry = getgenv().phonkChessCarry
+getgenv().phonkChessCarry = nil
+if carry then
+	local ok, err = pcall(function()
+		for idx, value in HttpService:JSONDecode(carry) do
+			control(idx):SetValue(value)
+		end
+	end)
+	print("[phonk chess] back after the server move" .. (ok and "" or ", switches lost: " .. tostring(err)))
+end
+
 -- close ----------------------------------------------------------------------
 local function stopAll()
 	running = false
@@ -1308,7 +1389,6 @@ getgenv().phonkChessStop = function()
 end
 
 -- start ----------------------------------------------------------------------
-table.insert(conns, ReplicatedStorage:WaitForChild("ChessBattle").OnClientEvent:Connect(onMessage))
 task.spawn(function()
 	while running do
 		if not lobby then
@@ -1319,7 +1399,10 @@ task.spawn(function()
 				continue
 			end
 		end
-		local ok, err = pcall(coachStep)
+		local ok, err = pcall(function()
+			adopt()
+			coachStep()
+		end)
 		if not ok then
 			warn("[phonk chess] " .. tostring(err))
 			note = "error, see the console"
