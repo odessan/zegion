@@ -153,6 +153,7 @@ local GAMES = {
 	["103805722276790"] = "arrow_a_dragon.lua", -- Arrow a Dragon
 	["83591035318004"] = "deep_ice_fishing.lua", -- Deep Ice Fishing
 	["110001648522881"] = "spear_and_hatch.lua", -- Spear and Hatch
+	["94235612133021"] = "roll_an_anime_cards.lua", -- Roll an Anime Cards
 
 	-- dump / dump_v2 aren't here, and aren't in the repo at all: they're local tools you
 	-- paste in when you want them, not things that should fire the moment you join.

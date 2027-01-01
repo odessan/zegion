@@ -113,6 +113,7 @@ Names drift on Roblox; trust the id. The panel shows the live name on its topbar
 | Pull a Lucky Block                  | `80861715191104`  | `pull_a_lucky_block.lua`               |
 | Pull a Lucky Fish                   | `112781315318195` | `pull_a_lucky_fish.lua`                |
 | Pull a Seed                         | `102393510184784` | `pull_a_seed.lua`                      |
+| Roll an Anime Cards                 | `94235612133021`  | `roll_an_anime_cards.lua`              |
 | Roll for Pets to Fight              | `137395343406581` | `roll_for_pets_to_fight.lua`           |
 | Rope an Animal                      | `140067658687251` | `rope_an_animal.lua`                   |
 | Run For Brainrots!                  | `94702395375549`  | `run_for_brainrots.lua`                |
